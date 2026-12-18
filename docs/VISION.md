@@ -34,3 +34,41 @@ explaining every page or kernel allocation.
 
 References: [ncdu](https://dev.yorhel.nl/ncdu),
 [btdu](https://github.com/CyberShadow/btdu).
+
+## Questions the tool should answer
+
+The design is driven by concrete questions users ask about memory. Each
+should be answerable in a few keystrokes from the top-level view.
+
+Where is memory going?
+
+- Why is my RAM full? What does the whole of RAM consist of?
+- What has been slowly eating more and more memory over the past hour (while
+  the tool was left running)?
+
+Processes, services and users:
+
+- How much memory does this process / service really cost: private, its share
+  of shared memory, and swap?
+- How much of this process's private memory is in RAM, and how much in swap?
+- How much memory is this user using now?
+
+Files and filesystems:
+
+- Which files are cached in RAM, and who is using them?
+- Which files haven't been written to disk yet (dirty / under writeback)?
+- How much memory are tmpfs filesystems using now?
+- What, if anything, uses this file in `/tmp`? Who is using these big
+  `/dev/shm` files?
+- Which filesystem's metadata is being cached in RAM, and how much?
+
+Swap:
+
+- Why was this swapped out? Why is this not being swapped out?
+
+Kernel and devices:
+
+- What's in kernel memory (slab, page tables, vmalloc, ...), and how much
+  remains unexplained? How prominent this is depends on how large a share of
+  RAM it takes on the system being examined.
+- How much host memory did the GPU driver reserve?
