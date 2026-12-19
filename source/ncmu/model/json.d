@@ -251,19 +251,25 @@ private struct TreeReader
                 path() ~ ": child composition differs from parent for " ~ tree.types[i].name);
         }
         node.children.sort!((a, b) => a.bytes != b.bytes ? a.bytes > b.bytes : a.name < b.name);
+        foreach (i, child; node.children)
+            child.siblingIndex = i;
         return node;
     }
-}
 
-private void orderByRss(Node node)
-{
-    // SCHEMA.md describes rss_bytes; build-model.py omits it when the value is zero.
-    if (node.rss < 0 && node.hasAttribution)
-        node.rss = 0;
-    foreach (child; node.children)
-        orderByRss(child);
-    node.childrenByRss = node.children.dup;
-    node.childrenByRss.sort!((a, b) => a.rss != b.rss ? a.rss > b.rss : a.name < b.name);
+    void orderByRss(Node node)
+    {
+        // SCHEMA.md describes rss_bytes; build-model.py omits it when the value is zero.
+        if (node.rss < 0 && node.hasAttribution)
+            node.rss = 0;
+        if (node.parent !is null && node.parent.rss >= 0)
+            enforce(node.rss <= node.parent.rss, nodePath(node) ~ ": RSS exceeds parent RSS");
+        foreach (child; node.children)
+            orderByRss(child);
+        node.childrenByRss = node.children.dup;
+        node.childrenByRss.sort!((a, b) => a.rss != b.rss ? a.rss > b.rss : a.name < b.name);
+        foreach (i, child; node.childrenByRss)
+            child.rssSiblingIndex = i;
+    }
 }
 
 Model parseModel(string input)
@@ -310,7 +316,7 @@ Model parseModel(string input)
             reader.rootPath = path;
             tree.root = reader.readNode(root, null, 0);
             if (tree.hasRss)
-                orderByRss(tree.root);
+                reader.orderByRss(tree.root);
             model.trees[id] = tree;
         }
 

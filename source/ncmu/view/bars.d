@@ -112,13 +112,16 @@ BarRun[] rssRuns(int width, long scale, long start, long end)
 
 BarCell[] renderRuns(const(BarRun)[] runs)
 {
-    import std.algorithm : min;
+    import std.algorithm : any, min;
 
     if (runs.length == 0)
         return [];
     assert(runs[$ - 1].end % 8 == 0);
     auto cells = new BarCell[runs[$ - 1].end / 8];
     size_t index;
+    size_t fallbackCell;
+    Color fallbackColor;
+    int fallbackCoverage;
     foreach (i, ref cell; cells)
     {
         int start = cast(int) i * 8;
@@ -134,24 +137,29 @@ BarCell[] renderRuns(const(BarRun)[] runs)
 
         size_t right = index + 1;
         int greatest;
-        bool needPaint = !isPainted(left.color);
-        bool rightPainted;
         int position = left.end;
         for (size_t j = right; position < end; ++j)
         {
             int coverage = min(end, runs[j].end) - position;
-            bool painted = needPaint && isPainted(runs[j].color);
-            if (painted > rightPainted || (painted == rightPainted && coverage > greatest))
+            if (coverage > greatest)
             {
                 greatest = coverage;
                 right = j;
-                rightPainted = painted;
+            }
+            if (coverage > fallbackCoverage && isPainted(runs[j].color))
+            {
+                fallbackCoverage = coverage;
+                fallbackCell = i;
+                fallbackColor = runs[j].color;
             }
             position += coverage;
         }
         static immutable dstring blocks = "▏▎▍▌▋▊▉";
         cell = BarCell(blocks[left.end - start - 1], left.color, runs[right].color);
     }
+    if (fallbackCoverage > 0 &&
+        !cells.any!(cell => isPainted(cell.bg) || (cell.glyph != ' ' && isPainted(cell.fg))))
+        cells[fallbackCell].bg = fallbackColor;
     return cells;
 }
 
@@ -207,6 +215,9 @@ unittest
     assert(renderRuns(narrow) == [BarCell('▌', PARENT_SPAN, color)]);
     auto wide = alignedRuns(10, 1000, 550, 553, 0, 1000, [1L, 2L], types, false);
     assert(renderRuns(wide)[5] == BarCell('▌', PARENT_SPAN, color));
+    auto alreadyVisible = alignedRuns(2, 16, 7, 16, 1, 16, [9L], [types[1]], false);
+    assert(renderRuns(alreadyVisible) ==
+        [BarCell('▏', TRACK, PARENT_SPAN), BarCell(' ', TRACK, color)]);
     assert(alignedRuns(1, 1000, 500, 500, 0, 1000, [0L, 0L], types, false) ==
         [BarRun(8, PARENT_SPAN)]);
 }

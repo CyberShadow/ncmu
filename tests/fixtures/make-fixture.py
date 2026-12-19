@@ -60,6 +60,16 @@ def make_model():
         trees[perspective] = axes
 
     cached = "Cached files"
+    type_rows = trees["ram"]["type"]["children"]
+    file_data = branch("File data", [
+        leaf(f"fixture extent {index:03}", cached, 4)
+        for index in range(100)
+    ])
+    type_rows[1] = branch(cached, [branch("fixture filesystem", [
+        leaf("Btrfs metadata", "Btrfs metadata", 1600), file_data,
+    ])])
+    type_rows[3] = leaf("Free", "Free", 4096)
+    trees["ram"]["type"] = branch("RAM", type_rows)
     chain = leaf("終点\x01", cached, 4)
     for depth in reversed(range(24)):
         chain = branch(f"level-{depth:02}", [chain])

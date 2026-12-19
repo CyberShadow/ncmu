@@ -204,7 +204,7 @@ unittest // Equal byte totals still require the same composition per type.
 {
     auto document = fixture();
     auto rows = document["trees"]["ram"]["type"]["children"].array;
-    rows[0]["types"] = rows[1]["types"];
+    rows[0]["types"] = rows[2]["types"];
     assertRejected(document, "ram/type/RAM: child composition differs from parent for Btrfs metadata");
 }
 
@@ -270,6 +270,31 @@ unittest // RSS cannot be negative.
     auto rows = document["trees"]["ram"]["processes_program_fair"]["children"].array;
     rows[0]["rss_bytes"] = JSONValue(-1);
     assertRejected(document, "ram/processes_program_fair/RAM/fixture-beta: negative RSS");
+}
+
+unittest // A child cannot exceed the RSS of its attributed parent.
+{
+    auto document = fixture();
+    document["trees"]["ram"]["processes_ppid_fair"] = parseJSON(`{
+        "name": "root", "bytes": 3, "types": {"Kernel": 3}, "rss_bytes": 4,
+        "children": [{
+            "name": "anchor", "bytes": 3, "types": {"Kernel": 3}, "rss_bytes": 3,
+            "children": [{
+                "name": "branch", "bytes": 2, "types": {"Kernel": 2}, "rss_bytes": 1,
+                "children": [{
+                    "name": "large", "bytes": 2, "types": {"Kernel": 2}, "rss_bytes": 100
+                }]
+            }, {
+                "name": "sibling", "bytes": 1, "types": {"Kernel": 1}
+            }]
+        }]
+    }`);
+    enum path = "ram/processes_ppid_fair/root/anchor/branch/large";
+    assertRejected(document, path ~ ": RSS exceeds parent RSS");
+
+    auto branch = &document["trees"]["ram"]["processes_ppid_fair"]["children"].array[0]["children"].array[0];
+    branch.object.remove("rss_bytes");
+    assertRejected(document, path ~ ": RSS exceeds parent RSS");
 }
 
 unittest // Unknown composition types cannot be loaded.
@@ -476,7 +501,7 @@ unittest // Excess composition and excess child totals report their own level.
 
     document = fixture();
     rows = document["trees"]["ram"]["type"]["children"].array;
-    rows[1]["types"] = rows[0]["types"];
+    rows[2]["types"] = rows[0]["types"];
     assertRejected(document, "ram/type/RAM: child composition differs from parent for Btrfs metadata");
 
     document = fixture();

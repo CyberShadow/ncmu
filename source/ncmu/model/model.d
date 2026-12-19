@@ -36,6 +36,8 @@ final class Node
     Node parent;
     Node[] children;
     Node[] childrenByRss;
+    size_t siblingIndex;
+    size_t rssSiblingIndex;
 }
 
 final class Tree
