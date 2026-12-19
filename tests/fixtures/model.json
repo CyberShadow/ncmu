@@ -825,9 +825,9 @@
    },
    "units": {
     "name": "RAM",
-    "bytes": 12,
+    "bytes": 36,
     "types": {
-     "Btrfs metadata": 12
+     "Btrfs metadata": 36
     },
     "children": [
      {
@@ -835,6 +835,13 @@
       "bytes": 12,
       "types": {
        "Btrfs metadata": 12
+      }
+     },
+     {
+      "name": "fixture-main.service",
+      "bytes": 24,
+      "types": {
+       "Btrfs metadata": 24
       }
      }
     ]
@@ -3568,9 +3575,9 @@
    },
    "units": {
     "name": "Swap",
-    "bytes": 12,
+    "bytes": 36,
     "types": {
-     "Compressed in RAM (logical)": 12
+     "Compressed in RAM (logical)": 36
     },
     "children": [
      {
@@ -3578,6 +3585,13 @@
       "bytes": 12,
       "types": {
        "Compressed in RAM (logical)": 12
+      }
+     },
+     {
+      "name": "fixture-main.service",
+      "bytes": 24,
+      "types": {
+       "Compressed in RAM (logical)": 24
       }
      }
     ]
@@ -3718,9 +3732,9 @@
    },
    "units": {
     "name": "Dirty",
-    "bytes": 12,
+    "bytes": 36,
     "types": {
-     "Cached files": 12
+     "Cached files": 36
     },
     "children": [
      {
@@ -3728,6 +3742,13 @@
       "bytes": 12,
       "types": {
        "Cached files": 12
+      }
+     },
+     {
+      "name": "fixture-main.service",
+      "bytes": 24,
+      "types": {
+       "Cached files": 24
       }
      }
     ]

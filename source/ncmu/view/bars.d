@@ -19,9 +19,16 @@ struct BarRun
 
 long mapPosition(long position, int eighths, long scale)
 {
+    import core.int128 : Cent, add, mul, udiv;
+
     assert(position >= 0 && position <= scale && eighths >= 0);
-    assert(eighths == 0 || scale <= (long.max - scale / 2) / eighths);
-    return scale == 0 ? 0 : (position * eighths + scale / 2) / scale;
+    if (scale == 0)
+        return 0;
+    Cent offset = {lo: cast(ulong) position};
+    Cent resolution = {lo: cast(ulong) eighths};
+    Cent rounding = {lo: cast(ulong) (scale / 2)};
+    Cent denominator = {lo: cast(ulong) scale};
+    return cast(long) udiv(add(mul(offset, resolution), rounding), denominator).lo;
 }
 
 private void appendRun(ref BarRun[] runs, int end, Color color, bool hatched = false)
@@ -200,6 +207,9 @@ unittest
     enum long largeScale = 128L << 40;
     assert(mapPosition(largeScale / 2, 2000, largeScale) == 1000);
     assert(mapPosition(largeScale, 2000, largeScale) == 2000);
+    assert(mapPosition(long.max, int.max, long.max) == int.max);
+    assert(mapPosition(long.max / 2, int.max, long.max) == int.max / 2);
+    assert(mapPosition(long.max / 2 + 1, int.max, long.max) == int.max / 2 + 1);
 }
 
 unittest
@@ -256,6 +266,7 @@ unittest
     assert(longBar == [BarRun(8, TRACK), BarRun(24, MUTED), BarRun(32, TRACK)]);
     assert(renderRuns(rssRuns(4, 32, -1, -1)).length == 0);
     assert(renderRuns(rssRuns(1, 1000, 500, 503)) == [BarCell('▌', TRACK, MUTED)]);
+    assert(rssRuns(40, long.max, 0, long.max) == [BarRun(320, MUTED)]);
 }
 
 unittest

@@ -1,21 +1,97 @@
 module ncmu.view.state;
 
 import std.algorithm : clamp, endsWith, max, min, startsWith;
-import ncmu.model.model : Tree;
-import ncmu.view.layout : Fold, Marker, Row, layout, moreSuffix;
+import std.string : lastIndexOf;
+import ncmu.model.model : Accounting, Axis, Grouping, Model, Tree, TreeId;
+import ncmu.view.layout : Fold, Marker, Measure, Row, byteMeasure, layout, moreSuffix, rssMeasure;
 
 enum Navigate { up, down, pageUp, pageDown, first, last, toggle, right, enter, left, back }
+
+immutable string[Accounting.max + 1] accountingLabels = [
+    "fair share", "represented", "only theirs", "everything they use",
+];
+immutable string[Grouping.max + 1] groupingLabels = ["parent tree", "program grouping"];
+
+struct ViewState
+{
+    Axis axis;
+    Grouping grouping;
+    Accounting accounting;
+    private size_t perspective;
+    private AxisState[Axis.max + 1] axes;
+
+    ref AxisState current() return
+    {
+        return axes[axis];
+    }
+
+    TreeId id(Model model) const
+    {
+        auto name = model.perspectives[perspective];
+        if (axis != Axis.processes)
+            return TreeId(name, axis);
+        return TreeId(name, axis, grouping, accounting);
+    }
+
+    static Tree* accountingTree(Model model, TreeId id)
+    {
+        bool rss = id.accounting == Accounting.rss;
+        if (rss)
+            id.accounting = Accounting.fair;
+        auto tree = id in model.trees;
+        return rss && (tree is null || !(*tree).hasRss) ? null : tree;
+    }
+
+    Tree tree(Model model) const
+    {
+        return *accountingTree(model, id(model));
+    }
+
+    Measure measure() const
+    {
+        return axis == Axis.processes && accounting == Accounting.rss ? rssMeasure : byteMeasure;
+    }
+
+    void nextPerspective(Model model)
+    {
+        perspective = (perspective + 1) % model.perspectives.length;
+        keepAvailableAccounting(model);
+    }
+
+    void toggleGrouping(Model model)
+    {
+        grouping = grouping == Grouping.parentTree ? Grouping.program : Grouping.parentTree;
+        keepAvailableAccounting(model);
+    }
+
+    void nextAccounting(Model model)
+    {
+        do
+            accounting = cast(Accounting)((accounting + 1) % (Accounting.max + 1));
+        while (accountingTree(model, id(model)) is null);
+    }
+
+    private void keepAvailableAccounting(Model model)
+    {
+        if (accountingTree(model, TreeId(model.perspectives[perspective],
+            Axis.processes, grouping, accounting)) is null)
+            accounting = Accounting.fair;
+    }
+}
 
 struct AxisState
 {
     private struct LayoutInputs
     {
+        Tree tree;
         string rootKey;
         uint height;
         int nameWidth;
+        Measure measure;
     }
 
     private LayoutInputs arranged;
+    private Tree boundTree;
     private string[] roots;
     private Fold[string] folds;
     // A selected node must be visible. Only a missing paging row can fall
@@ -34,6 +110,39 @@ struct AxisState
         roots = [rootKey];
     }
 
+    void bind(Tree tree)
+    {
+        if (tree is boundTree)
+            return;
+        boundTree = tree;
+        if (!roots.length)
+            roots = [tree.root.key];
+        else
+        {
+            size_t length = 1;
+            foreach (key; roots[1 .. $])
+            {
+                auto surviving = deepestKey(tree, key);
+                if (surviving != roots[length - 1])
+                    roots[length++] = surviving;
+            }
+            roots.length = length;
+            auto nodeKey = selectionNodeKey;
+            auto surviving = deepestKey(tree, nodeKey);
+            if (surviving != nodeKey || !selection.endsWith(moreSuffix))
+                selection = surviving == roots[$ - 1] ? null : surviving;
+        }
+        arranged = LayoutInputs.init;
+        message = null;
+    }
+
+    private static string deepestKey(Tree tree, string key)
+    {
+        while (key !in tree.byKey)
+            key = key[0 .. key.lastIndexOf('\x1f')];
+        return key;
+    }
+
     auto root(Tree tree) const
     {
         return tree.byKey[roots[$ - 1]];
@@ -50,10 +159,10 @@ struct AxisState
             ? selection[0 .. $ - moreSuffix.length] : selection;
     }
 
-    Row[] arrange(Tree tree, uint height, int nameWidth)
+    Row[] arrange(Tree tree, uint height, int nameWidth, Measure measure = byteMeasure)
     {
         auto viewRoot = root(tree);
-        auto inputs = LayoutInputs(viewRoot.key, height, nameWidth);
+        auto inputs = LayoutInputs(tree, viewRoot.key, height, nameWidth, measure);
         if (inputs != arranged)
         {
             pin = selectionNodeKey;
@@ -62,7 +171,7 @@ struct AxisState
             arranged = inputs;
         }
         auto pinnedNode = pin.length ? tree.byKey[pin] : null;
-        auto rows = layout(viewRoot, height, nameWidth, folds, pinnedNode).rows;
+        auto rows = layout(viewRoot, height, nameWidth, folds, pinnedNode, measure).rows;
         if (!rows.length)
             return rows;
 
@@ -75,9 +184,15 @@ struct AxisState
             select(rows, 0, height);
         else
         {
-            assert(selection.endsWith(moreSuffix), "selected node is hidden: " ~ selection);
+            if (!selection.endsWith(moreSuffix))
+                assert(0, "selected node is hidden: " ~ selection);
             auto parentKey = selectionNodeKey;
-            select(rows, parentKey == viewRoot.key ? 0 : visible[parentKey], height);
+            if (parentKey == viewRoot.key)
+                select(rows, 0, height);
+            else if (auto parent = parentKey in visible)
+                select(rows, *parent, height);
+            else
+                assert(0, "selected paging row's parent is hidden: " ~ parentKey);
         }
         return rows;
     }
@@ -91,7 +206,7 @@ struct AxisState
     }
 
     // True when the next navigation action needs freshly arranged rows.
-    bool navigate(Navigate action, Row[] rows, uint height)
+    bool navigate(Navigate action, Row[] rows, uint height, Measure measure = byteMeasure)
     {
         message = null;
         if (action == Navigate.back)
@@ -134,7 +249,7 @@ struct AxisState
                         ++limit;
                     }
                     folds[parent.key] = Fold.open(cast(uint) limit);
-                    selection = parent.children[first].key;
+                    selection = measure.children(parent)[first].key;
                     return true;
                 }
                 if (row.marker == Marker.leaf)

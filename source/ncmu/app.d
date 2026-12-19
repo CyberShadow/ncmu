@@ -3,17 +3,18 @@ module ncmu.app;
 import core.time : MonoTime;
 import std.algorithm : clamp, min;
 import deimos.ncurses;
-import ncmu.model.model : Axis, Model, TreeId;
+import ncmu.model.model : Axis, Model;
 import ncmu.ui.render : Geometry, helpScrollLimit, render;
 import ncmu.ui.terminal : ColorMode, Terminal, resizeKey;
 import ncmu.view.layout : Row;
-import ncmu.view.state : AxisState, Navigate;
+import ncmu.view.state : Navigate, ViewState;
 
 int run(Model model, ColorMode mode)
 {
-    auto tree = model.trees[TreeId(model.perspectives[0], Axis.type)];
-    AxisState[Axis] axes = [Axis.type: AxisState(tree.root.key)];
-    auto state = &axes[Axis.type];
+    ViewState view;
+    auto tree = view.tree(model);
+    auto state = &view.current();
+    state.bind(tree);
 
     auto terminal = Terminal(mode);
     bool showPanel = true;
@@ -26,7 +27,7 @@ int run(Model model, ColorMode mode)
     {
         if (rearrange && !geometry.tooSmall)
         {
-            rows = state.arrange(tree, geometry.listHeight, geometry.nameWidth);
+            rows = state.arrange(tree, geometry.listHeight, geometry.nameWidth, view.measure);
             rearrange = false;
         }
     }
@@ -42,10 +43,19 @@ int run(Model model, ColorMode mode)
         rearrange = true;
     }
 
+    void switchView()
+    {
+        tree = view.tree(model);
+        state = &view.current();
+        state.bind(tree);
+        state.message = null;
+        resize();
+    }
+
     void draw(MonoTime start, bool fromInput)
     {
         arrange();
-        auto buffer = render(model, tree, *state, rows, geometry, helpOffset);
+        auto buffer = render(model, tree, *state, rows, geometry, helpOffset, view.id(model));
         terminal.flush(buffer);
         terminal.present(MonoTime.currTime - start, fromInput);
     }
@@ -99,6 +109,32 @@ int run(Model model, ColorMode mode)
                         continue;
                     case 12: terminal.forceRedraw(); continue;
                     case '\t': showPanel = !showPanel; resize(); continue;
+                    case '1', '2', '3', '4':
+                        view.axis = cast(Axis)(key - '1');
+                        switchView();
+                        continue;
+                    case 'm':
+                        view.nextPerspective(model);
+                        switchView();
+                        continue;
+                    case 'a':
+                        if (view.axis == Axis.processes)
+                        {
+                            view.nextAccounting(model);
+                            switchView();
+                        }
+                        else
+                            state.message = "accounting applies to processes";
+                        continue;
+                    case 't':
+                        if (view.axis == Axis.processes)
+                        {
+                            view.toggleGrouping(model);
+                            switchView();
+                        }
+                        else
+                            state.message = "grouping applies to processes";
+                        continue;
                     case 'j', KEY_DOWN: action = Navigate.down; break;
                     case 'k', KEY_UP: action = Navigate.up; break;
                     case KEY_NPAGE: action = Navigate.pageDown; break;
@@ -113,7 +149,7 @@ int run(Model model, ColorMode mode)
                     default: continue;
                 }
                 arrange();
-                rearrange = state.navigate(action, rows, geometry.listHeight) || rearrange;
+                rearrange = state.navigate(action, rows, geometry.listHeight, view.measure) || rearrange;
             }
         }
         while ((key = terminal.readKey()) != ERR);

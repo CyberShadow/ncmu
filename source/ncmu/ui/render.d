@@ -6,13 +6,13 @@ import std.range : walkLength;
 import std.string : join, replace, splitLines, wrap;
 import std.utf : byDchar;
 
-import ncmu.model.model : Model, Node, Role, Tree, TypeInfo, perspectiveLabel;
+import ncmu.model.model : Accounting, Axis, Model, Node, Role, Tree, TreeId, TypeInfo, perspectiveLabel;
 import ncmu.model.palette;
 import ncmu.ui.cells : Attr, Cell, CellBuffer;
-import ncmu.view.bars : alignedRuns, renderRuns;
+import ncmu.view.bars : alignedRuns, renderRuns, rssRuns;
 import ncmu.view.format : humanSize, percent;
 import ncmu.view.layout : Marker, Row;
-import ncmu.view.state : AxisState;
+import ncmu.view.state : AxisState, ViewState, accountingLabels, groupingLabels;
 
 struct Geometry
 {
@@ -77,7 +77,7 @@ unittest // Every fixed text and chrome style retains ANSI contrast.
 }
 
 CellBuffer render(Model model, Tree tree, ref AxisState state,
-    Row[] rows, Geometry geometry, int helpOffset = -1)
+    Row[] rows, Geometry geometry, int helpOffset = -1, TreeId id = TreeId.init)
 {
     auto screen = CellBuffer(geometry.width, geometry.height);
     int width = geometry.width;
@@ -94,9 +94,10 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
         return screen;
     }
 
-    auto perspective = perspectiveLabel(model.perspectives[0]);
+    auto perspective = perspectiveLabel(id.perspective.length ? id.perspective : model.perspectives[0]);
+    bool rss = id.accounting == Accounting.rss;
     screen.fill(0, 0, width, title);
-    auto mode = perspective ~ " · fair share";
+    auto mode = perspective ~ " · " ~ accountingLabels[id.accounting];
     auto metadata = mode ~ " · Snapshot " ~ model.capturedAt;
     enum fullTitle = "ncmu  Expanded tree  ";
     enum shortTitle = "ncmu  ";
@@ -105,8 +106,19 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
     if (1 + branding.length + metadata.byDchar.walkLength > width)
         metadata = mode ~ " · " ~ model.capturedAt;
     screen.put(1, 0, width - 1, branding ~ metadata, title);
-    screen.put(1, 1, 8, "[1 Type]", activeTab);
-    screen.put(11, 1, width - 11, "2 Units  3 Processes  4 Files", muted);
+    int tabX = 1;
+    immutable string[Axis.max + 1] tabs = ["1 Type", "2 Units", "3 Processes", "4 Files"];
+    foreach (axis, label; tabs)
+    {
+        bool active = axis == id.axis;
+        auto tab = active ? "[" ~ label ~ "]" : label;
+        screen.put(tabX, 1, cast(int) tab.length, tab, active ? activeTab : muted);
+        tabX += cast(int) tab.length + 2;
+    }
+    if (id.axis == Axis.processes)
+        screen.put(tabX, 1, width - tabX, groupingLabels[id.grouping], muted);
+    if (rss)
+        screen.put(1, 2, width - 2, "overlapping, don't add up", muted);
 
     auto viewRoot = state.root(tree);
     string[] path;
@@ -124,19 +136,26 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
     int listX = geometry.listX;
     int headings = geometry.firstRow - 2;
     screen.put(listX + 1, headings, 8, "SIZE", muted);
-    screen.put(listX + 9, headings, width - listX - 9, "SHARE OF VIEW", muted);
+    screen.put(listX + 9, headings, width - listX - 9, rss ? "MAPPED BYTES" : "SHARE OF VIEW", muted);
     screen.put(geometry.nameX + 3, headings, geometry.nameWidth - 3, "NAME", muted);
     screen.fill(listX, headings + 1, width - listX, rule);
 
+    long scale = viewRoot.bytes;
+    if (rss)
+        foreach (ref row; rows)
+            scale = max(scale, row.end);
     foreach (i; state.scroll .. min(cast(int) rows.length, state.scroll + cast(int) geometry.listHeight))
     {
         auto row = rows[i];
         int y = geometry.firstRow + i - state.scroll;
         auto style = i == state.selected ? selectedRow : Cell.init;
         screen.fill(listX, y, 8, style);
-        size = humanSize(row.bytes);
-        screen.put(listX + 8 - cast(int) size.length, y, cast(int) size.length, size, style);
-        auto bar = renderRuns(alignedRuns(geometry.barWidth, viewRoot.bytes,
+        long value = rss ? row.end - row.start : row.bytes;
+        size = rss && row.start < 0 ? "–" : humanSize(value);
+        int sizeWidth = cast(int) size.byDchar.walkLength;
+        screen.put(listX + 8 - sizeWidth, y, sizeWidth, size, style);
+        auto bar = renderRuns(rss ? rssRuns(geometry.barWidth, scale, row.start, row.end) :
+            alignedRuns(geometry.barWidth, scale,
             row.start, row.end, row.parentStart, row.parentEnd, row.comp, tree.types,
             (row.node is null ? row.parent : row.node).unresolved));
         foreach (j, cell; bar)
@@ -162,10 +181,10 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
         screen.put(x, y, width - x, row.name, style);
     }
     if (listX > 0 && rows.length)
-        drawPanel(screen, listX, headings, geometry.footerY, rows[state.selected], viewRoot, tree);
+        drawPanel(screen, listX, headings, geometry.footerY, rows[state.selected], viewRoot, tree, model, id);
 
     screen.fill(0, geometry.footerY, width, rule);
-    foreach (i, ref type; tree.types)
+    foreach (i, ref type; rss ? null : tree.types)
     {
         auto slot = geometry.swatches[i];
         int y = geometry.footerY + 1 + slot.line;
@@ -175,14 +194,16 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
     screen.put(1, height - 2, width - 1, model.provenance.join(" · "), muted);
     enum actions = "? Help  q Quit";
     int actionX = width - cast(int) actions.length - 1;
-    screen.put(1, height - 1, actionX - 2, state.message.length ? state.message :
-        "↑↓ Move  Space Fold  Enter Open  Tab Panel");
+    auto hints = id.axis == Axis.processes
+        ? "↑↓ Move  Space Fold  m View  a Mode  t Group"
+        : "↑↓ Move  Space Fold  m View  Enter Open";
+    screen.put(1, height - 1, actionX - 2, state.message.length ? state.message : hints);
     screen.put(actionX, height - 1, cast(int) actions.length, actions);
     return screen;
 }
 
 private void drawPanel(ref CellBuffer screen, int width, int top, int bottom,
-    Row row, Node root, Tree tree)
+    Row row, Node root, Tree tree, Model model, TreeId id)
 {
     foreach (y; top .. bottom)
     {
@@ -198,16 +219,42 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom,
         screen.put(1, y++, content, text, style);
     }
 
-    auto shares = percent(row.bytes, root.bytes) ~ " view · " ~
-        percent(row.bytes, row.parent.bytes) ~ " parent";
-    if (shares.byDchar.walkLength > content)
-        shares = shares.replace("100.0%", "100%");
+    bool process = id.axis == Axis.processes && row.node !is null;
+    enum accountingRows = Accounting.max + 1;
+    int detailsEnd = process ? bottom - accountingRows : bottom;
     // At short heights use the selected name as the header to keep a content row.
-    if (bottom - top >= 7)
+    if (bottom - top >= 7 && detailsEnd - top >= 4)
         line("SELECTED", panelTitle);
     line(row.name, panelTitle);
-    line(humanSize(row.bytes));
-    line(shares);
+    if (y < detailsEnd)
+        line(humanSize(row.bytes));
+    if (y < detailsEnd)
+    {
+        auto shares = percent(row.bytes, root.bytes) ~ " view · " ~
+            percent(row.bytes, row.parent.bytes) ~ " parent";
+        if (shares.byDchar.walkLength > content)
+            shares = shares.replace("100.0%", "100%");
+        line(shares);
+    }
+
+    if (process)
+    {
+        assert(bottom - y >= accountingRows);
+        immutable string[Accounting.max + 1] labels =
+            ["Fair share", "Represented", "Only theirs", "Mapped bytes"];
+        foreach (accounting, label; labels)
+        {
+            id.accounting = cast(Accounting) accounting;
+            long value = -1;
+            if (auto sibling = ViewState.accountingTree(model, id))
+                if (auto match = row.key in (*sibling).byKey)
+                    value = id.accounting == Accounting.rss ? (*match).rss : (*match).bytes;
+            auto size = value < 0 ? "–" : humanSize(value);
+            int sizeWidth = cast(int) size.byDchar.walkLength;
+            screen.put(1, y, content - sizeWidth - 1, label, panel);
+            screen.put(1 + content - sizeWidth, y++, sizeWidth, size, panel);
+        }
+    }
 
     auto category = row.node is null ? row.parent : row.node;
     while (category.parent !is null && category.parent !is tree.root)
@@ -244,13 +291,13 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom,
 
     // Give breakdown entries priority while reserving one row to signal
     // whether the description continues.
-    int breakdownRoom = bottom - y - (descriptionLines.length ? 1 : 0);
+    int breakdownRoom = max(0, bottom - y - (descriptionLines.length ? 1 : 0));
     if (entries.length && entries.length < breakdownRoom)
     {
         line("BREAKDOWN", panelTitle);
         --breakdownRoom;
     }
-    auto shown = entries.length <= breakdownRoom ? entries.length : breakdownRoom - 1;
+    auto shown = entries.length <= breakdownRoom ? entries.length : max(0, breakdownRoom - 1);
     foreach (i; entries[0 .. shown])
     {
         auto type = tree.types[i];
@@ -260,7 +307,7 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom,
         screen.put(3, y, sizeX - 4, type.legend, panel);
         screen.put(sizeX, y++, cast(int) size.length, size, panel);
     }
-    if (shown < entries.length)
+    if (shown < entries.length && breakdownRoom > 0)
         line(format!"+%s more"(entries.length - shown), panelTitle);
 
     auto descriptionShown = min(descriptionLines.length, bottom - y);
@@ -284,6 +331,10 @@ private string[] helpLines(int width)
         "Enter    Open the selected row as the view root",
         "← / h    Fold, select the parent, or return to the last root",
         "Backspace    Return to the last root",
+        "1–4    Select Type, Units, Processes or Files",
+        "m    Cycle RAM, Swap and Not yet on disk",
+        "a    Cycle accounting on Processes",
+        "t    Toggle parent tree or program grouping on Processes",
         "Tab    Toggle panel       Ctrl-L    Redraw       q    Quit",
         "? / F1    Open help",
         "",
@@ -294,7 +345,7 @@ private string[] helpLines(int width)
         "Fair share divides shared memory among its users.",
         "Represented assigns each page wholly to one selected mapping process.",
         "Only theirs counts exclusive bytes.",
-        "Everything they use includes resident bytes shared with others.",
+        "Everything they use counts mapped bytes, including shared bytes.",
     ];
     string[] lines;
     foreach (paragraph; paragraphs)

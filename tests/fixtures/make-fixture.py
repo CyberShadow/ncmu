@@ -49,7 +49,10 @@ def make_model():
     ):
         axes = {
             "type": branch(root, [leaf(kind, kind, 12) for kind in kinds]),
-            "units": branch(root, [leaf("fixture.service", kinds[0], 12)]),
+            "units": branch(root, [
+                leaf("fixture.service", kinds[0], 12),
+                leaf("fixture-main.service", kinds[0], 24),
+            ]),
             "files": branch(root, [leaf("fixture.txt", kinds[-1], 3)]),
         }
         for grouping in ("program", "ppid"):

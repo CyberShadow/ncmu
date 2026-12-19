@@ -191,6 +191,32 @@ def navigation(binary, fixture):
         terminal.breadcrumb("RAM", "6.05 KiB")
         terminal.selected(9, "Cached files", "1.95 KiB")
 
+        terminal.key(b"2")
+        assert screen.display[1].strip() == "1 Type  [2 Units]  3 Processes  4 Files"
+        terminal.key(b"j")
+        terminal.selected(9, "fixture.service", "    12 B")
+        terminal.key(b"m")
+        assert "Swap ·" in screen.display[0], screen.display[0]
+        terminal.breadcrumb("Swap", "36 B")
+        terminal.selected(9, "fixture.service", "    12 B")
+
+        terminal.key(b"m")
+        assert "Not yet on disk ·" in screen.display[0], screen.display[0]
+        terminal.key(b"m")
+        terminal.key(b"3")
+        assert "[3 Processes]" in screen.display[1], screen.display[1]
+        assert "parent tree" in screen.display[1], screen.display[1]
+        terminal.key(b"j")
+        terminal.selected(9, "fixture-alpha (101)", "     9 B")
+        terminal.key(b"a")
+        assert "RAM · represented ·" in screen.display[0], screen.display[0]
+        terminal.selected(8, "fixture-alpha (101)", "    10 B")
+        terminal.key(b"t")
+        assert "program grouping" in screen.display[1], screen.display[1]
+        terminal.selected(8, "fixture-alpha", "    10 B")
+        terminal.key(b"1")
+        terminal.selected(9, "Cached files", "1.95 KiB")
+
         terminal.resize(80, 24)
         terminal.breadcrumb("RAM", "6.05 KiB")
         assert screen.display[6].startswith(" SELECTED"), screen.display[6]
@@ -216,7 +242,7 @@ def navigation(binary, fixture):
         assert screen.display[1] != before
         terminal.key(b"\x1b[6~")
         scrolled = " ".join(" ".join(screen.display).split())
-        assert "Everything they use" in scrolled and "shared with others." in scrolled, scrolled
+        assert "Everything they use counts mapped bytes, including shared bytes." in scrolled, scrolled
         assert "Represented assigns each page wholly" in scrolled
         terminal.key(b"\x1b[5~")
         assert screen.display[1] == before

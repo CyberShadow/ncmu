@@ -520,7 +520,7 @@ unittest // Both ends of the wrapped help remain readable at 60×16.
     foreach (y; 1 .. geometry.height - 1)
         tail ~= last.textAt(y, 0, geometry.width).strip ~ " ";
     assert(tail.canFind("Represented assigns each page wholly to one selected mapping process."));
-    assert(tail.canFind("Everything they use includes resident bytes shared with others."));
+    assert(tail.canFind("Everything they use counts mapped bytes, including shared bytes."));
     assert(!tail.canFind("…"));
 }
 
@@ -751,4 +751,325 @@ unittest // Outside and pruned names are muted until selected.
         auto y = view.geometry.firstRow + view.state.selected - view.state.scroll;
         assert(screen.at(nameX, y).fg == TEXT && screen.at(nameX, y).bg == ACTIVE);
     }
+}
+
+version (unittest)
+{
+    import std.algorithm : countUntil;
+    import ncmu.model.model : Accounting, Grouping;
+    import ncmu.model.palette : MUTED;
+    import ncmu.view.state : ViewState;
+}
+
+unittest // Returning to an axis restores its root stack, folded row and selection.
+{
+    auto model = fixture();
+    ViewState view;
+    auto tree = view.tree(model);
+    view.current.bind(tree);
+    enum height = 17;
+    enum width = 43;
+    auto rows = view.current.arrange(tree, height, width);
+    assert(view.current.selected == 0 && rows[0].name == "Free");
+    view.current.navigate(Navigate.down, rows, height);
+    assert(rows[view.current.selected].name == "Cached files");
+    assert(view.current.navigate(Navigate.enter, rows, height));
+    rows = view.current.arrange(tree, height, width);
+    assert(rows[view.current.selected].name == "fixture filesystem");
+    assert(view.current.navigate(Navigate.toggle, rows, height));
+
+    view.axis = Axis.units;
+    auto units = view.tree(model);
+    view.current.bind(units);
+    rows = view.current.arrange(units, height, width);
+    assert(view.current.root(units) is units.root);
+    assert(rows[view.current.selected].name == "fixture-main.service");
+
+    view.axis = Axis.type;
+    view.current.bind(tree);
+    rows = view.current.arrange(tree, height, width);
+    assert(view.current.root(tree).name == "Cached files");
+    assert(rows[view.current.selected].name == "fixture filesystem");
+    assert(rows[view.current.selected].marker == Marker.collapsed);
+    assert(!rows.any!(row => row.name == "File data"));
+    assert(view.current.navigate(Navigate.back, rows, height));
+    rows = view.current.arrange(tree, height, width);
+    assert(view.current.root(tree) is tree.root);
+    assert(rows[view.current.selected].name == "Cached files");
+}
+
+unittest // Returning to an axis keeps the pin beyond the auto page and restores scroll.
+{
+    auto model = fixture();
+    auto tree = wideTree();
+    model.trees[TreeId("ram", Axis.type)] = tree;
+    ViewState view;
+    view.current.bind(tree);
+    auto rows = view.current.arrange(tree, 50, 43);
+    foreach (_; 0 .. rows.countUntil!(row => row.name == "item-30"))
+        view.current.navigate(Navigate.down, rows, 50);
+    rows = view.current.arrange(tree, 3, 43);
+    assert(rows[view.current.selected].name == "item-30");
+    view.current.navigate(Navigate.last, rows, 3);
+    assert(view.current.navigate(Navigate.enter, rows, 3));
+    rows = view.current.arrange(tree, 3, 43);
+    view.current.navigate(Navigate.last, rows, 3);
+    assert(rows.any!(row => row.name == "item-30"));
+    auto scroll = view.current.scroll;
+    auto selection = rows[view.current.selected].key;
+    assert(scroll > 0);
+
+    view.axis = Axis.files;
+    auto files = view.tree(model);
+    view.current.bind(files);
+    view.current.arrange(files, 3, 43);
+    view.axis = Axis.type;
+    view.current.bind(tree);
+    rows = view.current.arrange(tree, 3, 43);
+    assert(rows.any!(row => row.name == "item-30"));
+    assert(view.current.scroll == scroll);
+    assert(rows[view.current.selected].key == selection);
+}
+
+unittest // Perspective changes resolve a shared unit by path and pin it outside the new page.
+{
+    auto model = fixture();
+    auto ram = model.trees[TreeId("ram", Axis.units)];
+    // Give Swap more visible candidates than fit in a short list.
+    auto swap = wideTree();
+    auto service = swap.root.children[$ - 1];
+    swap.byKey.remove(service.key);
+    service.name = ram.root.children[1].name;
+    service.key = ram.root.children[1].key;
+    swap.byKey[service.key] = service;
+    model.trees[TreeId("swap", Axis.units)] = swap;
+
+    ViewState view;
+    view.axis = Axis.units;
+    view.current.bind(ram);
+    auto rows = view.current.arrange(ram, 5, 43);
+    view.current.navigate(Navigate.down, rows, 5);
+    assert(rows[view.current.selected].name == "fixture.service");
+
+    view.nextPerspective(model);
+    assert(view.tree(model) is swap);
+    view.current.bind(swap);
+    rows = view.current.arrange(swap, 5, 43);
+    assert(rows[0].node !is service);
+    assert(rows[view.current.selected].node is service);
+}
+
+unittest // Accounting and grouping changes resolve shared process rows by path.
+{
+    auto model = fixture();
+    ViewState view;
+    view.axis = Axis.processes;
+    auto tree = view.tree(model);
+    view.current.bind(tree);
+    auto rows = view.current.arrange(tree, 17, 43, view.measure);
+    auto position = rows.countUntil!(row => row.name == "<not used by any process>");
+    assert(position > 0);
+    foreach (_; 0 .. position)
+        view.current.navigate(Navigate.down, rows, 17, view.measure);
+    auto key = rows[view.current.selected].key;
+
+    view.nextAccounting(model);
+    assert(view.id(model).accounting == Accounting.represented);
+    auto represented = view.tree(model);
+    assert(represented !is tree);
+    view.current.bind(represented);
+    rows = view.current.arrange(represented, 17, 43, view.measure);
+    assert(rows[view.current.selected].node is represented.byKey[key]);
+
+    view.toggleGrouping(model);
+    assert(view.id(model).grouping == Grouping.program);
+    auto program = view.tree(model);
+    assert(program !is represented && program.byKey[key] !is represented.byKey[key]);
+    view.current.bind(program);
+    rows = view.current.arrange(program, 17, 43, view.measure);
+    assert(rows[view.current.selected].node is program.byKey[key]);
+}
+
+unittest // A missing path falls back to its deepest ancestor, despite a stale fold.
+{
+    auto original = wideTree(true);
+    auto replacement = wideTree(true);
+    auto branch = original.root.children[30];
+    auto surviving = replacement.root.children[30].children[0];
+    auto vanished = branch.children[0].children[0];
+    foreach (child; surviving.children)
+        assert(replacement.byKey.remove(child.key));
+    surviving.children = [];
+    auto renamed = replacement.root.children[3];
+    assert(replacement.byKey.remove(renamed.key));
+    renamed.name = "renamed item";
+    renamed.key = "\x1f" ~ renamed.name;
+    replacement.byKey[renamed.key] = renamed;
+    foreach (child; renamed.children)
+    {
+        assert(replacement.byKey.remove(child.key));
+        child.key = renamed.key ~ '\x1f' ~ child.name;
+        replacement.byKey[child.key] = child;
+    }
+
+    enum height = 350;
+    AxisState state;
+    state.bind(original);
+    auto rows = state.arrange(original, height, 43);
+    auto position = rows.countUntil!(row => row.node is original.root.children[3]);
+    assert(position > 0);
+    assert(rows[position].marker == Marker.expanded);
+    foreach (_; 0 .. position)
+        state.navigate(Navigate.down, rows, height);
+    assert(state.navigate(Navigate.toggle, rows, height));
+    rows = state.arrange(original, height, 43);
+    assert(rows[state.selected].marker == Marker.collapsed);
+
+    auto target = rows.countUntil!(row => row.node is vanished);
+    assert(target > 0);
+    state.navigate(Navigate.first, rows, height);
+    foreach (_; 0 .. target)
+        state.navigate(Navigate.down, rows, height);
+    state.bind(replacement);
+    rows = state.arrange(replacement, height, 43);
+    assert(rows[0].node !is surviving);
+    assert(rows[state.selected].node is surviving);
+
+    auto stale = rows.countUntil!(row => row.node is renamed);
+    assert(stale >= 0 && rows[stale].marker == Marker.expanded);
+    assert(rows.any!(row => row.node is renamed.children[0]));
+}
+
+unittest // RSS draws a neutral overlapping bar for a process and omits unavailable RSS.
+{
+    initLocale();
+    auto model = fixture();
+    ViewState view;
+    view.axis = Axis.processes;
+    foreach (_; 0 .. 3)
+        view.nextAccounting(model);
+    auto tree = view.tree(model);
+    view.current.bind(tree);
+    auto geometry = Geometry(100, 30, true, tree.types);
+    auto rows = view.current.arrange(tree, geometry.listHeight, geometry.nameWidth, view.measure);
+    auto screen = render(model, tree, view.current, rows, geometry, -1, view.id(model));
+
+    assert(screen.textAt(0, 0, 100).strip ==
+        "ncmu  Expanded tree  RAM · everything they use · Snapshot 2000-01-01T00:00:00Z");
+    assert(screen.textAt(2, 0, 100).strip == "overlapping, don't add up");
+    assert(screen.textAt(6, 39, 56).strip == "MAPPED BYTES");
+    assert(screen.textAt(8, 30, 38).strip == "28 B");
+    assert(screen.textAt(8, 57, 100).strip == "├─  fixture-beta (102)");
+    assert(screen.textAt(8, 39, 56) == "               ▉ ");
+    foreach (x; 39 .. 54)
+        assert(screen.at(x, 8).bg == MUTED);
+    assert(screen.at(54, 8).fg == MUTED && screen.at(54, 8).bg == TRACK);
+    assert(screen.at(55, 8).bg == TRACK);
+
+    auto missing = rows.countUntil!(row => row.name == "<not used by any process>");
+    assert(missing >= 0);
+    auto y = geometry.firstRow + cast(int) missing;
+    assert(screen.textAt(y, 30, 38).strip == "–");
+    foreach (x; 39 .. 56)
+        assert(screen.at(x, y).bg == BG);
+}
+
+unittest // A selected process shows each accounting's value in the left panel.
+{
+    initLocale();
+    auto model = fixture();
+    auto id = TreeId("ram", Axis.processes);
+    auto tree = model.trees[id];
+    auto view = Navigation(tree);
+    view.selectRow((ref row) => row.name == "fixture-beta (102)");
+    auto screen = render(model, tree, view.state, view.rows, view.geometry, -1, id);
+    string[] panelLines;
+    foreach (y; 6 .. 17)
+        panelLines ~= screen.textAt(y, 0, 29).strip;
+    assert(panelLines == [
+        "SELECTED",
+        "fixture-beta (102)",
+        "4 B",
+        "13.3% view · 13.3% parent",
+        "Fair share              4 B",
+        "Represented             5 B",
+        "Only theirs             3 B",
+        "Mapped bytes           28 B",
+        "BREAKDOWN",
+        "■ Btrfs metadata        4 B",
+        "",
+    ], panelLines.join("\n"));
+
+    view.resize(80, 16);
+    screen = render(model, tree, view.state, view.rows, view.geometry, -1, id);
+    auto headings = view.geometry.firstRow - 2;
+    assert(screen.textAt(headings, 0, 27).strip == "fixture-beta (102)");
+    assert(screen.textAt(headings + 1, 0, 27).strip == "Fair share            4 B");
+    assert(screen.textAt(headings + 2, 0, 27).strip == "Represented           5 B");
+    assert(screen.textAt(headings + 3, 0, 27).strip == "Only theirs           3 B");
+    assert(screen.textAt(headings + 4, 0, 27).strip == "Mapped bytes         28 B");
+}
+
+unittest // Changing measures pins a process that the new default page would omit.
+{
+    import ncmu.view.layout : byteMeasure, layout, rssMeasure;
+
+    auto tree = wideTree();
+    tree.hasRss = true;
+    tree.root.rss = 50;
+    foreach_reverse (child; tree.root.children)
+    {
+        child.rssSiblingIndex = tree.root.childrenByRss.length;
+        tree.root.childrenByRss ~= child;
+        child.rss = child.siblingIndex + 1;
+    }
+
+    auto model = fixture();
+    model.trees[TreeId("swap", Axis.processes)] = tree;
+    ViewState view;
+    view.axis = Axis.processes;
+    view.nextPerspective(model);
+    enum height = 5;
+    enum width = 43;
+    view.current.bind(view.tree(model));
+    auto rows = view.current.arrange(tree, height, width, view.measure);
+
+    foreach (newMeasure; [rssMeasure, byteMeasure])
+    {
+        view.current.navigate(Navigate.first, rows, height, view.measure);
+        auto selected = rows[view.current.selected].node;
+        assert(!layout(tree.root, height, width, null, null, newMeasure)
+            .rows.any!(row => row.node is selected));
+
+        view.nextAccounting(model);
+        assert(view.tree(model) is tree && view.measure == newMeasure);
+        view.current.bind(view.tree(model));
+        rows = view.current.arrange(tree, height, width, view.measure);
+        assert(rows[view.current.selected].node is selected);
+    }
+}
+
+unittest // A top-level paging row survives a perspective switch.
+{
+    import ncmu.view.layout : moreSuffix;
+
+    auto model = fixture();
+    model.trees[TreeId("ram", Axis.units)] = wideTree();
+    model.trees[TreeId("swap", Axis.units)] = wideTree();
+    ViewState view;
+    view.axis = Axis.units;
+    enum height = 5;
+    enum width = 43;
+    auto tree = view.tree(model);
+    view.current.bind(tree);
+    auto rows = view.current.arrange(tree, height, width);
+    view.current.navigate(Navigate.last, rows, height);
+    assert(rows[view.current.selected].key == moreSuffix);
+
+    view.nextPerspective(model);
+    auto swap = view.tree(model);
+    assert(swap !is tree);
+    view.current.bind(swap);
+    rows = view.current.arrange(swap, height, width);
+    assert(rows[view.current.selected].key == moreSuffix);
 }

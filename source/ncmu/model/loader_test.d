@@ -161,8 +161,8 @@ unittest // The same unit path has the same key across perspectives.
     auto ram = model.trees[TreeId("ram", Axis.units)];
     auto swap = model.trees[TreeId("swap", Axis.units)];
     assert(ram.root.key == swap.root.key);
-    auto unit = ram.root.children[0];
-    assert(swap.byKey[unit.key] is swap.root.children[0]);
+    auto unit = ram.root.children[1];
+    assert(swap.byKey[unit.key] is swap.root.children[1]);
     assert(swap.byKey[unit.key].name == "fixture.service");
 }
 
