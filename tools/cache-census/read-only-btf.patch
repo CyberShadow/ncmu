@@ -1,0 +1,78 @@
+diff --git a/libdrgn/btf_info.c b/libdrgn/btf_info.c
+index 26034f5..3480d63 100644
+--- a/libdrgn/btf_info.c
++++ b/libdrgn/btf_info.c
+@@ -753,50 +753,15 @@ static struct drgn_error *drgn_btf_object_find(
+ // BTF Loading & Indexing Helpers
+ ////////////////////////////////////////////////////////////////////////////////
+ 
+-// From libbpf 1.0 to 1.4, libbpf declared, but did not implement,
+-// btf__new_split().
+-// https://github.com/libbpf/libbpf/commit/5b7613e
+-//
+-// Despite it being trivial to implement directly in libbpf, it cannot be easily
+-// done from a libbpf client. As a result, we need a hack to create it from a
+-// temporary file even though we already have the bytes.
+-//
+-// Use the hack unconditionally rather than detecting the missing function, so
+-// that we get uniform behavior and a smaller test matrix.
++// The census uses libbpf >= 1.5, which implements btf__new_split().
+ static struct drgn_error *
+ drgn_new_split_btf(const void *btf_data, uint32_t btf_data_size,
+-		   struct btf *base, struct btf **ret)
++                   struct btf *base, struct btf **ret)
+ {
+-	const char *tmpdir = getenv("TMPDIR");
+-	_cleanup_free_ char *template = NULL;
+-	if (asprintf(&template, "%s/drgn-btf-XXXXXX",
+-		     tmpdir && tmpdir[0] ? tmpdir : "/tmp") < 0)
+-		return &drgn_enomem;
+-	int fd = mkstemp(template);
+-	int error;
+-	if (fd < 0)
+-		return drgn_error_create_os("cannot create BTF temp file", errno, NULL);
+-
+-	_cleanup_fclose_ FILE *f = fdopen(fd, "w");
+-	if (!f) {
+-		error = errno;
+-		unlink(template);
+-		close(fd);
+-		return drgn_error_create_os("fopen", error, NULL);
+-	}
+-
+-	if (fwrite(btf_data, 1, btf_data_size, f) != btf_data_size || fflush(f) != 0) {
+-		error = errno;
+-		unlink(template);
+-		return drgn_error_create_os("error writing BTF tmpfile", error, NULL);
+-	}
+-
+-	struct btf *data = btf__parse_raw_split(template, base);
+-	error = errno;
+-	unlink(template);
+-	if (!data)
+-		return drgn_error_create_os("error parsing BTF", error, NULL);
+-	*ret = data;
++	struct btf *btf = btf__new_split(btf_data, btf_data_size, base);
++	if (!btf)
++		return drgn_error_create_os("error parsing split BTF", errno, NULL);
++	*ret = btf;
+ 	return NULL;
+ }
+ 
+diff --git a/libdrgn/program.c b/libdrgn/program.c
+index c65bf94..7664b4b 100644
+--- a/libdrgn/program.c
++++ b/libdrgn/program.c
+@@ -671,9 +671,9 @@ drgn_program_set_core_dump_internal(struct drgn_program *prog, int fd,
+ 
+ 	if (is_proc_kcore) {
+ 		if (!have_vmcoreinfo) {
+-			err = read_vmcoreinfo_fallback(prog);
+-			if (err)
+-				goto out_segments;
++			err = drgn_error_create(DRGN_ERROR_BAD_DATA,
++						"/proc/kcore has no VMCOREINFO note");
++			goto out_segments;
+ 		}
+ 		prog->flags |= (DRGN_PROGRAM_IS_LINUX_KERNEL |
+ 				DRGN_PROGRAM_IS_LIVE |
