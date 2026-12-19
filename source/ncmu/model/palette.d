@@ -11,13 +11,13 @@ struct Color
 enum Color BG = Color(233, 0);
 enum Color TEXT = Color(255, 7);
 enum Color MUTED = Color(109, 7);
-enum Color RULE = Color(238, 0);
+enum Color RULE = Color(238, 7);
 enum Color PANEL = Color(234, 0);
 enum Color HEADER = Color(235, 0);
 enum Color ACTIVE = Color(237, 4);
 enum Color TRACK = Color(236, 0);
 enum Color ACCENT = Color(153, 7);
-enum Color PARENT_SPAN = Color(239, 4);
+enum Color PARENT_SPAN = Color(239, 2);
 
 immutable TypeInfo[] typePalette = [
     TypeInfo("Btrfs metadata", Color(69, 4), false, "Btrfs metadata"),
@@ -35,3 +35,16 @@ immutable TypeInfo[] typePalette = [
     TypeInfo("On swap device", Color(167, 1), false, "On swap device"),
     TypeInfo("Swap", Color(174, 5), false, "Swap"),
 ];
+
+
+unittest // Reserve fallback colours for both kinds of bar background.
+{
+    assert(TRACK.ansi != PARENT_SPAN.ansi);
+    assert(TRACK.ansi != MUTED.ansi);
+    foreach (type; typePalette)
+    {
+        assert(type.color.ansi != TRACK.ansi, type.name);
+        assert(type.color.ansi != PARENT_SPAN.ansi, type.name);
+        assert(type.color.ansi != BG.ansi && type.color.ansi != PANEL.ansi, type.name);
+    }
+}

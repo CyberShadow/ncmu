@@ -1,16 +1,21 @@
 module ncmu.main;
 
-import std.stdio : stderr, writefln;
+import std.stdio : stderr;
+import ncmu.app : run;
+import ncmu.ui.terminal : ColorMode;
 import ncmu.model.json : loadModel;
 
 int main(string[] args)
 {
     size_t modelArg = 1;
+    ColorMode mode;
     if (args.length > 1)
     {
         switch (args[1])
         {
-            case "--color=auto", "--color=256", "--color=8":
+            case "--color=256": mode = ColorMode.indexed; ++modelArg; break;
+            case "--color=8": mode = ColorMode.ansi; ++modelArg; break;
+            case "--color=auto":
                 ++modelArg;
                 break;
             default:
@@ -28,9 +33,7 @@ int main(string[] args)
     try
     {
         auto model = loadModel(args[modelArg]);
-        writefln("Loaded %s trees across %s perspectives.",
-            model.trees.length, model.perspectives.length);
-        return 0;
+        return run(model, mode);
     }
     catch (Exception error)
     {

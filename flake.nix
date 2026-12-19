@@ -24,22 +24,33 @@
       '';
       meta.license = pkgs.lib.licenses.gpl2Only;
     };
+    ncmu = pkgs.buildDubPackage build;
     python = pkgs.python3.withPackages (ps: [ ps.pyte ps.numpy ]);
   in {
-    packages.${system}.default = pkgs.buildDubPackage build;
-    checks.${system}.unittests = pkgs.buildDubPackage (build // {
-      pname = "ncmu-unittests";
-      buildPhase = ''
-        runHook preBuild
-        dub test --skip-registry=all
-        runHook postBuild
-      '';
-      installPhase = ''
-        runHook preInstall
+    packages.${system}.default = ncmu;
+    checks.${system} = {
+      unittests = pkgs.buildDubPackage (build // {
+        pname = "ncmu-unittests";
+        buildPhase = ''
+          runHook preBuild
+          dub test --skip-registry=all
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+          touch "$out"
+          runHook postInstall
+        '';
+      });
+      pty = pkgs.runCommand "ncmu-pty" {
+        nativeBuildInputs = [ python pkgs.gzip ];
+        TERMINFO = "${pkgs.ncurses}/share/terminfo";
+      } ''
+        gzip -n -c ${./tests/fixtures/model.json} > model.json.gz
+        python ${./tests/pty_smoke.py} ${ncmu}/bin/ncmu model.json.gz
         touch "$out"
-        runHook postInstall
       '';
-    });
+    };
     devShells.${system}.default = pkgs.mkShell {
       packages = [ pkgs.ldc pkgs.dub pkgs.ncurses pkgs.zlib pkgs.time python ];
     };

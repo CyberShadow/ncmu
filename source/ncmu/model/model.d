@@ -7,6 +7,26 @@ enum Axis { type, units, processes, files }
 enum Grouping { parentTree, program }
 enum Accounting { fair, represented, exclusive, rss }
 
+struct PerspectiveInfo
+{
+    string id;
+    string label;
+}
+
+immutable PerspectiveInfo[] perspectiveInfo = [
+    PerspectiveInfo("ram", "RAM"),
+    PerspectiveInfo("swap", "Swap"),
+    PerspectiveInfo("dirty", "Not yet on disk"),
+];
+
+string perspectiveLabel(string id)
+{
+    import std.algorithm : find;
+    import std.range : front;
+
+    return perspectiveInfo.find!(info => info.id == id).front.label;
+}
+
 struct TreeId
 {
     string perspective;

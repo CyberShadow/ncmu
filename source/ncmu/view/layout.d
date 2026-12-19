@@ -49,6 +49,7 @@ struct Row
     long bytes;
     const(long)[] comp;
     size_t hiddenCount;
+    const(size_t)[] shownChildren; // Sorted child indexes for a paging row.
 
     string key() const
     {
@@ -177,6 +178,8 @@ private struct LayoutBuilder
             push(parent, i, true);
         if (auto pin = node in pinnedChild)
         {
+            assert(node is root || fold is null || *fold != Fold.folded,
+                "pin crosses folded node: " ~ node.key);
             auto index = measure.siblingIndex(*pin);
             assert(children[index] is *pin);
             if (index >= forcedCount)
@@ -298,6 +301,7 @@ private struct LayoutBuilder
             row.bytes = remainingBytes;
             row.comp = remainingComp;
             row.hiddenCount = hidden;
+            row.shownChildren = shown;
             result.rows ~= row;
         }
     }
@@ -640,12 +644,18 @@ unittest
     auto branch = testParent("branch", testLeaf("other", 2), target);
     auto ancestor = testParent("ancestor", branch);
     auto root = testParent("root", testLeaf("largest", 10), testLeaf("middle", 5), ancestor);
-    auto result = layout(root, 2, 16, [ancestor.key: Fold.folded], target);
+    auto result = layout(root, 2, 16, null, target);
     assert(result.rows.length == 6);
     assert(result.rows[2].node is ancestor && result.rows[2].marker == Marker.expanded);
     assert(result.rows[3].node is branch && result.rows[3].marker == Marker.expanded);
     assert(result.rows[5].node is target && result.rows[5].depth == 3);
     checkTiling(root, result);
+
+    // A pin can end at a folded node without reopening it.
+    auto folded = layout(root, 2, 16, [ancestor.key: Fold.folded], ancestor);
+    assert(folded.rows.length == 3);
+    assert(folded.rows[2].node is ancestor && folded.rows[2].marker == Marker.collapsed);
+    checkTiling(root, folded);
 }
 
 unittest

@@ -1,6 +1,6 @@
 module ncmu.model.json;
 
-import std.algorithm : sort;
+import std.algorithm : any, sort;
 import std.array : appender, replace;
 import std.conv : to;
 import std.datetime.date : DateTime;
@@ -11,7 +11,7 @@ import etc.c.zlib : inflate, inflateEnd, inflateInit2, z_stream, Z_BUF_ERROR,
     Z_NO_FLUSH, Z_OK, Z_STREAM_END;
 
 import ncmu.model.json_reader : JsonReader, Kind, ObjectFields, Token, readInteger, readText;
-import ncmu.model.model : Accounting, Axis, Grouping, Model, Node, Role, Tree, TreeId;
+import ncmu.model.model : Accounting, Axis, Grouping, Model, Node, Role, Tree, TreeId, perspectiveInfo;
 import ncmu.model.palette : typePalette;
 
 private struct TreeSpec
@@ -298,7 +298,7 @@ Model parseModel(string input)
     {
         auto perspective = tokens[p].key;
         enforce(perspective !in seenPerspectives, "trees: duplicate JSON key " ~ perspective);
-        enforce(perspective == "ram" || perspective == "swap" || perspective == "dirty",
+        enforce(perspectiveInfo.any!(info => info.id == perspective),
             perspective ~ ": unknown perspective");
         seenPerspectives[perspective] = true;
         model.perspectives ~= perspective;
@@ -324,8 +324,8 @@ Model parseModel(string input)
             if (spec.accounting == Accounting.fair || perspective == "ram")
                 enforce(spec.name in seenTrees, perspective ~ "/" ~ spec.name ~ ": missing tree");
     }
-    foreach (perspective; ["ram", "swap", "dirty"])
-        enforce(perspective in seenPerspectives, perspective ~ ": missing perspective");
+    foreach (info; perspectiveInfo)
+        enforce(info.id in seenPerspectives, info.id ~ ": missing perspective");
     return model;
 }
 
