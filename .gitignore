@@ -1,0 +1,5 @@
+/ncmu
+/.dub/
+/result*
+*.json.gz
+/-/

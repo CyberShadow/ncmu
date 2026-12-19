@@ -1,0 +1,6 @@
+name "ncmu"
+license "GPL-2.0-only"
+targetType "executable"
+dependency "ncurses" version="==1.0.0"
+dependency "ae" version="==0.0.3928"
+libs "z"

@@ -1,0 +1,12 @@
+{
+  "dependencies": {
+    "ae": {
+      "version": "0.0.3928",
+      "sha256": "0zxwdyrcp9xh71w8wijp20vrgn8z6pxb4ndd0y68kn1v40flrjbh"
+    },
+    "ncurses": {
+      "version": "1.0.0",
+      "sha256": "0ivl88vp2dy9rpv6x3f9jlyqa7aps2x1kkyx80w2d4vcs31pzmb2"
+    }
+  }
+}

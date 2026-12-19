@@ -61,7 +61,7 @@ sibling count cannot be reconstructed.
 - `rss_bytes` on resident process nodes counts eligible mapping references
   before fitting to the RAM budget. In swap and dirty process trees it
   counts swap or dirty mapping references. These totals overlap across
-  processes. Values are nonnegative integers. Use these as secondary
+  processes. Values are nonnegative integers and omitted when zero. Use these as secondary
   values with separate bar semantics.
 - `role` is optional. Its absence means an ordinary row.
   - `remainder` denotes bytes within the axis whose attribution is
