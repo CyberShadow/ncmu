@@ -117,6 +117,35 @@ def dentry_objects(counts):
     return counts["positive"] + counts["negative"] + counts["cursors"]
 
 
+def dentry_layout(prog, dentry):
+    singly_linked = (dentry.has_member("d_children") and dentry.has_member("d_sib")
+                     and not dentry.has_member("d_subdirs") and not dentry.has_member("d_child"))
+    doubly_linked = (dentry.has_member("d_subdirs") and dentry.has_member("d_child")
+                     and not dentry.has_member("d_children") and not dentry.has_member("d_sib"))
+    if not (singly_linked or doubly_linked):
+        raise RuntimeError("Unsupported dentry child-list layout in kernel BTF")
+    try:
+        flags = prog.type("enum dentry_flags")
+    except LookupError:
+        # Upstream used bit 29 through 6.14, including d_subdirs before 6.8.
+        # In 6.15, 9748cb2dc393 repacked it to bit 25 and b2b4483b5d05
+        # converted macros to an enum. BTF may omit that enum. The dentry
+        # layout itself did not change at the repack, but 88d5baf69082
+        # changed the mkdir return type at the same upstream release.
+        result = prog.type("struct inode_operations").member("mkdir").type.type.type
+        if result.kind == TypeKind.INT and result.name == "int" and not dentry.has_member("__d_name"):
+            cursor = 1 << 29
+        elif (singly_linked and result.kind == TypeKind.POINTER
+              and result.type.kind == TypeKind.STRUCT and result.type.tag == "dentry"):
+            cursor = 1 << 25
+        else:
+            raise RuntimeError("Cannot determine DCACHE_DENTRY_CURSOR from kernel BTF")
+    else:
+        cursor = next(entry.value for entry in flags.enumerators
+                      if entry.name == "DCACHE_DENTRY_CURSOR")
+    return ("d_children" if singly_linked else "d_subdirs"), cursor
+
+
 def display(text):
     return ascii(text)[1:-1]
 
@@ -184,23 +213,7 @@ class Census:
         dentry = self.prog.type("struct dentry")
         self.d_alias_member = "d_alias" if dentry.has_member("d_alias") else "d_u.d_alias"
         if dentry_budget is not None:
-            self.child_list = "d_children" if dentry.has_member("d_children") else "d_subdirs"
-            try:
-                flags = self.prog.type("enum dentry_flags")
-            except LookupError:
-                # The 6.12 flags were macros. The later enum can be omitted
-                # from BTF because no field has that type. Use the source-
-                # verified layouts when the kernel is from a tested family.
-                release = os.uname().release.split(".", 2)[:2]
-                if release == ["6", "12"]:
-                    self.dentry_cursor = 1 << 29
-                elif release in (["6", "18"], ["7", "3"]):
-                    self.dentry_cursor = 1 << 25  # Repacked by 9748cb2dc393.
-                else:
-                    raise RuntimeError("Cannot determine DCACHE_DENTRY_CURSOR from kernel BTF")
-            else:
-                self.dentry_cursor = next(entry.value for entry in flags.enumerators
-                                          if entry.name == "DCACHE_DENTRY_CURSOR")
+            self.child_list, self.dentry_cursor = dentry_layout(self.prog, dentry)
             super_type = self.prog.type("struct super_block")
             self.roots_bl = super_type.member("s_roots").type.tag == "hlist_bl_head"
             lru_node = self.prog.type("struct list_lru_node")
