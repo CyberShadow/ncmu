@@ -167,9 +167,20 @@ with open(shadow_path, "w+b", buffering=0) as stream:
     os.fdatasync(stream.fileno())
     shadow_inode = os.fstat(stream.fileno()).st_ino
     with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_COPY) as mapping:
+        mapping.madvise(mmap.MADV_RANDOM)
         for index in range(0, len(mapping), page_size):
             assert mapping[index] == payload[index]
-        mapping.madvise(MADV_PAGEOUT)
+        addr = ctypes.c_void_p(ctypes.addressof(ctypes.c_char.from_buffer(mapping)))
+        residency = (ctypes.c_ubyte * (len(mapping) // page_size))()
+        for _ in range(20):
+            mapping.madvise(MADV_PAGEOUT)
+            assert libc.mincore(addr, ctypes.c_size_t(len(mapping)), residency) == 0, ctypes.get_errno()
+            resident = sum(entry & 1 for entry in residency)
+            if not resident:
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError(f"{shadow_path} still has {resident} resident pages after MADV_PAGEOUT")
 
 flags_off, _ = sample("without-xarray")
 xarray_only, _ = sample("xarray-only", "--xarray")
