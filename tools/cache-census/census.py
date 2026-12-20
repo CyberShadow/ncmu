@@ -146,6 +146,43 @@ def dentry_layout(prog, dentry):
     return ("d_children" if singly_linked else "d_subdirs"), cursor
 
 
+def keep_ranked(heap, limit, item):
+    if len(heap) < limit:
+        heapq.heappush(heap, item)
+    elif item[:2] > heap[0][:2]:
+        heapq.heapreplace(heap, item)
+
+
+class DentrySubtree:
+    """Accumulate ancestry-dependent results until an entire edge validates."""
+
+    def __init__(self):
+        self.counts = Counter(dict.fromkeys(DENTRY_COUNTS, 0))
+        self.btrfs_roots = {}
+        self.best = []
+
+    def add(self, root, own):
+        root_counts = self.btrfs_roots.setdefault(root, Counter()) if root is not None else None
+        for key, count in zip(DENTRY_COUNTS, own, strict=True):
+            self.counts[key] += count
+            if root_counts is not None:
+                root_counts[key] += count
+
+    def merge(self, child, top):
+        self.counts.update(child.counts)
+        if len(self.btrfs_roots) < len(child.btrfs_roots):
+            self.btrfs_roots, child.btrfs_roots = child.btrfs_roots, self.btrfs_roots
+        for root, counts in child.btrfs_roots.items():
+            if root in self.btrfs_roots:
+                self.btrfs_roots[root].update(counts)
+            else:
+                self.btrfs_roots[root] = counts
+        if len(self.best) < len(child.best):
+            self.best, child.best = child.best, self.best
+        for item in child.best:
+            keep_ranked(self.best, top, item)
+
+
 def display(text):
     return ascii(text)[1:-1]
 
@@ -672,42 +709,41 @@ class Census:
                 and stat.S_ISDIR(value(current_inode.i_mode)))
         require(not sequence & 1 and value(dentry.d_seq.seqcount.sequence) == sequence)
 
-    def walk_dentry_tree(self, root, sb, roots, report, counts, sizes):
+    def walk_dentry_tree(self, root, sb, roots, report, sizes):
         # Frames retain the child iterator and aggregate for the current ancestry.
         # Each directory's row represents descendants, excluding the directory itself.
         stack = []
         siblings = iter((root,))
         parent = value(root)
         inherited_root = None
-        subtotal = [0] * len(DENTRY_COUNTS)
+        subtotal = DentrySubtree()
         while True:
             dentry = next(siblings, None)
             if dentry is None:
                 if not stack:
-                    return
-                (dentry, inode, serial, seqcount, own, siblings, parent,
+                    return subtotal
+                (dentry, inode, serial, seqcount, own, root_id, siblings, parent,
                  inherited_root, outer) = stack.pop()
                 descendants, subtotal = subtotal, outer
                 try:
                     self.validate_directory(dentry, sb, parent, inode, seqcount)
                 except (FaultError, Changed) as exc:
                     self.gap("dentry_unwind", "fault" if isinstance(exc, FaultError) else "changed")
+                    descendants.add(root_id, own)
+                    for key, count in descendants.counts.items():
+                        if count:
+                            self.gaps[f"dentry_unwind.discarded_{key}"] += count
                     siblings = iter(())
                     continue
-                positive, negative, inodes, cursors = descendants
-                byte_count = (positive + negative + cursors) * sizes[0] + inodes * sizes[1]
-                rank = (byte_count, serial)
-                if byte_count and (
-                    len(self.dir_best) < self.top_dirs or rank > self.dir_best[0][:2]
-                ):
-                    row = dict(zip(DENTRY_COUNTS, descendants, strict=True),
+                byte_count = (dentry_objects(descendants.counts) * sizes[0]
+                              + descendants.counts["inodes"] * sizes[1])
+                if byte_count:
+                    row = dict(descendants.counts,
                                superblock=report["superblock"], attributed_bytes=byte_count)
-                    heapq.heappush(self.dir_best, (*rank, dentry, inode, sb, parent,
-                                                  seqcount, roots, row))
-                    if len(self.dir_best) > self.top_dirs:
-                        heapq.heappop(self.dir_best)
-                for index in range(len(DENTRY_COUNTS)):
-                    subtotal[index] += descendants[index] + own[index]
+                    keep_ranked(descendants.best, self.top_dirs,
+                                (byte_count, serial, dentry, inode, sb, parent, seqcount, roots, row))
+                descendants.add(root_id, own)
+                subtotal.merge(descendants, self.top_dirs)
                 continue
             sequence = self.dentry_budget - self.dentry_remaining
             now = time.monotonic()
@@ -724,22 +760,15 @@ class Census:
                 # The remaining sibling links may refer to a different parent.
                 siblings = iter(())
                 continue
-            root_counts = (report["dentries"]["btrfs_roots"].setdefault(root_id, Counter())
-                           if root_id is not None else None)
-            for index, key in enumerate(DENTRY_COUNTS):
-                counts[key] += own[index]
-                if root_counts is not None:
-                    root_counts[key] += own[index]
             if directory and len(stack) < PATH_DEPTH:
-                stack.append((dentry, inode, sequence, seqcount, own, siblings, parent,
+                stack.append((dentry, inode, sequence, seqcount, own, root_id, siblings, parent,
                               inherited_root, subtotal))
                 siblings = self.dentry_children(dentry)
-                parent, inherited_root, subtotal = value(dentry), root_id, [0] * len(DENTRY_COUNTS)
+                parent, inherited_root, subtotal = value(dentry), root_id, DentrySubtree()
             else:
                 if directory:
                     self.gap("dentry_depth", "limit")
-                for index in range(len(DENTRY_COUNTS)):
-                    subtotal[index] += own[index]
+                subtotal.add(root_id, own)
 
     def visit_dentries(self, sb, roots, report):
         started = time.monotonic()
@@ -751,19 +780,27 @@ class Census:
         inode_size = self.slab_before[cache]["objsize"] if cache else None
         sizes = (self.slab_before["dentry"]["objsize"] or 0, inode_size or 0)
         key = value(sb)
+        accepted = DentrySubtree()
         try:
             root = sb.s_root.read_()
             if value(root) and self.dentry_remaining:
                 self.dentry_remaining -= 1
                 bucket = ("disconnected" if value(root.d_flags) & DCACHE_DISCONNECTED
                           else "connected")
-                self.walk_dentry_tree(root, key, roots, report, result[bucket], sizes)
+                tree = self.walk_dentry_tree(root, key, roots, report, sizes)
+                result[bucket].update(tree.counts)
+                accepted.merge(tree, self.top_dirs)
             member = "d_hash" if self.roots_bl else "d_sib"
             for alternate in self.hlist(sb.s_roots, member, "dentry_roots", bitlock=self.roots_bl):
                 require(value(root) != value(alternate))
-                self.walk_dentry_tree(alternate, key, roots, report, result["disconnected"], sizes)
+                tree = self.walk_dentry_tree(alternate, key, roots, report, sizes)
+                result["disconnected"].update(tree.counts)
+                accepted.merge(tree, self.top_dirs)
         except (FaultError, Changed) as exc:
             self.gap("dentry_roots", "fault" if isinstance(exc, FaultError) else "changed")
+        result["btrfs_roots"] = accepted.btrfs_roots
+        for item in accepted.best:
+            keep_ranked(self.dir_best, self.top_dirs, item)
         self.dentry_seconds += time.monotonic() - started
 
     def dentry_report(self):
@@ -780,8 +817,8 @@ class Census:
                 else:
                     path, status = None, "no_mount_in_namespace"
             except (FaultError, Changed) as exc:
-                self.gap("directory_path", "fault" if isinstance(exc, FaultError) else "changed")
-                continue
+                status, path = ("fault" if isinstance(exc, FaultError) else "changed"), None
+                self.gap("directory_path", status)
             top.append(dict(row, path=path, path_status=status))
         counts = Counter(dict.fromkeys(DENTRY_COUNTS, 0))
         for sb in self.supers:
@@ -827,10 +864,7 @@ class Census:
 
     def keep_top(self, best, top, count, inode, sb, roots, row):
         item = (count, self.visited, inode, sb, roots, row)
-        if len(best) < top:
-            heapq.heappush(best, item)
-        elif item[:2] > best[0][:2]:
-            heapq.heapreplace(best, item)
+        keep_ranked(best, top, item)
 
     def resolve_top(self, best):
         top_rows = []
