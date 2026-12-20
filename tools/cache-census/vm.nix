@@ -18,10 +18,12 @@ pkgs.testers.runNixOSTest {
     machine.succeed("test -r /sys/kernel/btf/vmlinux; mkfs.btrfs -n 16384 /dev/vdb; mkfs.ext4 /dev/vdc")
     machine.succeed("mkdir /btrfs /ext4; mount /dev/vdb /btrfs; mount /dev/vdc /ext4")
     machine.succeed("btrfs subvolume create /btrfs/subvol; mkdir /subvol; mount -o subvol=subvol /dev/vdb /subvol")
+    machine.succeed("mount -o remount,huge=never /dev/shm")
     print(machine.succeed("${python}/bin/python -IB ${./workload.py} ${python}/bin/python ${./census.py}"))
-    machine.succeed("strace -qq -f -e trace=open,openat,openat2,creat,ptrace,init_module,finit_module,delete_module,unlink,unlinkat,ioprio_set,setpriority -o /tmp/census.trace ionice -c3 ${python}/bin/python -IB ${./census.py} --top 5 /tmp/audit.json")
+    machine.succeed("strace -qq -f -e trace=open,openat,openat2,creat,ptrace,init_module,finit_module,delete_module,unlink,unlinkat,ioprio_set,setpriority -o /tmp/census.trace ionice -c3 ${python}/bin/python -IB ${./census.py} --xarray --top 5 --top-xa 5 /tmp/audit.json")
     trace = machine.succeed("cat /tmp/census.trace")
     assert '"/proc/kcore", O_RDONLY' in trace
+    assert '"/proc/slabinfo", O_RDONLY' in trace
     assert '"/sys/' not in trace, [line for line in trace.splitlines() if '"/sys/' in line]
     assert "ptrace(" not in trace and "_module(" not in trace
     assert "unlink(" not in trace and "unlinkat(" not in trace
@@ -29,7 +31,7 @@ pkgs.testers.runNixOSTest {
     writes = [line for line in trace.splitlines() if any(flag in line for flag in ("O_WRONLY", "O_RDWR", "creat("))]
     assert len(writes) == 1 and '"/tmp/audit.json", O_WRONLY|O_CREAT|O_EXCL' in writes[0], writes
     machine.${copyMethod}("/tmp/census.trace")
-    for name in ("baseline", "churn", "metrics"):
+    for name in ("without-xarray", "baseline", "churn", "audit", "metrics"):
         machine.${copyMethod}("/tmp/" + name + ".json")
     print(json.loads(machine.succeed("cat /tmp/metrics.json")))
   '';

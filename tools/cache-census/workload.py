@@ -18,6 +18,16 @@ def write_file(path):
         stream.write(payload)
 
 
+def expected_nodes(indices, chunk_size):
+    # Each level contains one node for each occupied group of child slots.
+    # The root must cover index zero through the highest cached index.
+    nodes = 0
+    while indices[-1]:
+        indices = sorted({index // chunk_size for index in indices})
+        nodes += len(indices)
+    return nodes
+
+
 def churn():
     for index in range(100_000):
         path = f"/ext4/churn-{index % 4096}"
@@ -35,9 +45,9 @@ def churn():
             open("/run/churn-ready", "x").close()
 
 
-def sample(name):
+def sample(name, *options):
     path = f"/tmp/{name}.json"
-    command = ["ionice", "-c", "3", python, "-IB", census, path]
+    command = ["ionice", "-c", "3", python, "-IB", census, *options, path]
     subprocess.run(command, check=True, timeout=180)
     with open(path) as stream:
         report = json.load(stream)
@@ -78,7 +88,18 @@ for index in range(4096):
         stream.write(b"inlined")
 os.sync()
 
-baseline = sample("baseline")
+# The VM mounts /dev/shm with huge=never so each write installs base pages.
+# The existing named file supplies dense indices starting at zero.
+sparse_path = "/dev/shm/sparse"
+sparse_indices = range(0, 16 * 4096, 4096)
+with open(sparse_path, "wb") as stream:
+    for index in sparse_indices:
+        stream.seek(index * page_size)
+        stream.write(payload[:page_size])
+
+without_xarray = sample("without-xarray")
+assert "xarray" not in without_xarray
+baseline = sample("baseline", "--xarray")
 expected_pages = len(payload) // page_size
 supers = {sb["superblock"]: sb for sb in baseline["superblocks"]}
 rows = baseline["top_inodes"]
@@ -119,6 +140,54 @@ assert internal["internal_shmem_pages"]["memfd"] >= expected_pages, internal
 assert internal["internal_shmem_pages"]["sysv"] == expected_pages, internal
 assert baseline["class_bytes"]["buffers"] > 0, baseline["class_bytes"]
 
+xa = baseline["xarray"]
+chunk_size = xa["chunk_size"]
+assert chunk_size > 1 and chunk_size & (chunk_size - 1) == 0, chunk_size
+for path, indices in (("/dev/shm/named", range(expected_pages)),
+                      (sparse_path, sparse_indices)):
+    [row] = [row for row in xa["top_inodes"] if row["path"] == path]
+    assert row["pages"] == len(indices) and row["values"] == 0, row
+    assert row["nodes"] == expected_nodes(indices, chunk_size), row
+
+trees = btrfs["xarray"]["other_trees"]
+extent_buffers = trees["extent_buffers"]
+assert extent_buffers["member"] in ("buffer_radix", "buffer_tree"), extent_buffers
+buffers = extent_buffers["counts"]
+assert buffers is not None, ("extent buffer tree walk stopped", baseline["gaps"])
+assert buffers["nodes"] > 0 and 0 < buffers["entries"] <= buffers["nodes"] * chunk_size, buffers
+fs_roots = trees["fs_roots"]
+assert fs_roots["member"] in ("fs_roots_radix", "fs_roots"), fs_roots
+roots = fs_roots["counts"]
+assert roots is not None, ("Btrfs root tree walk stopped", baseline["gaps"])
+assert roots["entries"] > 0, fs_roots
+assert 0 < xa["nodes"] <= xa["nodes_inspected"] <= xa["node_budget"], xa
+assert xa["seconds"] > 0 and xa["nodes_per_second"] > 0, xa
+
+for cache, attributed in (("radix_tree_node", xa["nodes"]),
+                          ("btrfs_extent_buffer", buffers["entries"])):
+    coverage = xa["slab_coverage"][cache]
+    assert coverage["attributed_objs"] == attributed, coverage
+    for phase, snapshot in zip(("start", "end"), xa["slabinfo"], strict=True):
+        slab = snapshot[cache]
+        active, size = slab["active_objs"], slab["objsize"]
+        if active is None:
+            assert slab == dict(active_objs=None, objsize=None, status="missing_or_merged"), slab
+            assert coverage[phase] is None, coverage
+            print(f"{cache} {phase}: missing or merged in /proc/slabinfo")
+            continue
+        assert active > 0 and size > 0, slab
+        assert coverage[phase] == {
+            "attributed_bytes": attributed * size,
+            "active_bytes": active * size,
+            "unexplained_bytes": (active - attributed) * size,
+            "fraction": attributed / active,
+        }, coverage
+# Allow a few extent buffers to move into or out of the slab between snapshots.
+active_buffers = [s["btrfs_extent_buffer"]["active_objs"] for s in xa["slabinfo"]]
+active_buffers = [active for active in active_buffers if active is not None]
+if active_buffers:
+    assert buffers["entries"] <= max(active_buffers) + 16, buffers
+
 with subprocess.Popen([python, "-IB", __file__, *sys.argv[1:]],
                       env={**os.environ, "CHURN": "1"}) as worker:
     try:
@@ -128,13 +197,25 @@ with subprocess.Popen([python, "-IB", __file__, *sys.argv[1:]],
             time.sleep(0.05)
         else:
             raise RuntimeError("churn workload did not start")
-        changed = sample("churn")
+        changed = sample("churn", "--xarray")
         assert worker.poll() is None
         assert changed["inodes_visited"] > baseline["inodes_visited"]
+        churn_xa = changed["xarray"]
+        assert 0 < churn_xa["nodes"] <= churn_xa["nodes_inspected"], churn_xa
     finally:
         worker.terminate()
 
 with open("/tmp/metrics.json", "x") as stream:
     keys = ("kernel", "coverage", "scan_seconds", "inodes_visited",
             "inode_rows_skipped", "inodes_per_second", "gaps")
-    json.dump([{key: result[key] for key in keys} for result in (baseline, changed)], stream)
+    metrics = {}
+    for name, result in (("without-xarray", without_xarray), ("baseline", baseline),
+                         ("churn", changed)):
+        row = {key: result[key] for key in keys}
+        row["report"] = f"{name}.json"
+        if "xarray" in result:
+            row["xarray"] = {key: result["xarray"][key] for key in
+                             ("nodes", "nodes_inspected", "seconds", "nodes_per_second",
+                              "slabinfo", "slab_coverage")}
+        metrics[name] = row
+    json.dump(metrics, stream)

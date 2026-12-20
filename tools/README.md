@@ -50,3 +50,14 @@ Run the census VM tests on the configured KVM builder.
 nix build --impure --no-link --print-out-paths \
   -f tools/cache-census/tests.nix lts pinnedLatest latest
 ```
+
+Add `--xarray` to include radix-tree node and Btrfs extent-buffer slab
+attribution. `--xa-node-budget` bounds inspected nodes across all trees,
+including walks that encounter a gap. `--top-xa` bounds the inode list
+ranked by node count. The JSON includes start and end slabinfo snapshots;
+a missing or merged cache has null counts and no coverage fraction.
+
+The VMs check exact node geometry with dense and sparse files on
+`huge=never` tmpfs. The workload leaves shadow-entry validation out because
+dropping cache with `POSIX_FADV_DONTNEED` does not create shadows and
+pressure-driven eviction has no deterministic result across these guests.
