@@ -99,6 +99,8 @@ with open(sparse_path, "wb") as stream:
 
 without_xarray = sample("without-xarray")
 assert "xarray" not in without_xarray
+with open("/proc/slabinfo") as stream:
+    slab_names = {line.split()[0] for line in stream.readlines()[2:]}
 baseline = sample("baseline", "--xarray")
 expected_pages = len(payload) // page_size
 supers = {sb["superblock"]: sb for sb in baseline["superblocks"]}
@@ -170,12 +172,13 @@ for cache, attributed in (("radix_tree_node", xa["nodes"]),
     for phase, snapshot in zip(("start", "end"), xa["slabinfo"], strict=True):
         slab = snapshot[cache]
         active, size = slab["active_objs"], slab["objsize"]
-        if active is None:
+        if cache == "btrfs_extent_buffer" and cache not in slab_names:
             assert slab == dict(active_objs=None, objsize=None, status="missing_or_merged"), slab
             assert coverage[phase] is None, coverage
             print(f"{cache} {phase}: missing or merged in /proc/slabinfo")
             continue
-        assert active > 0 and size > 0, slab
+        assert type(active) is int and active > 0, (cache, phase, slab)
+        assert type(size) is int and size > 0, (cache, phase, slab)
         assert coverage[phase] == {
             "attributed_bytes": attributed * size,
             "active_bytes": active * size,
@@ -183,10 +186,9 @@ for cache, attributed in (("radix_tree_node", xa["nodes"]),
             "fraction": attributed / active,
         }, coverage
 # Allow a few extent buffers to move into or out of the slab between snapshots.
-active_buffers = [s["btrfs_extent_buffer"]["active_objs"] for s in xa["slabinfo"]]
-active_buffers = [active for active in active_buffers if active is not None]
-if active_buffers:
-    assert buffers["entries"] <= max(active_buffers) + 16, buffers
+if "btrfs_extent_buffer" in slab_names:
+    active_buffers = max(s["btrfs_extent_buffer"]["active_objs"] for s in xa["slabinfo"])
+    assert buffers["entries"] <= active_buffers + 16, buffers
 
 with subprocess.Popen([python, "-IB", __file__, *sys.argv[1:]],
                       env={**os.environ, "CHURN": "1"}) as worker:
