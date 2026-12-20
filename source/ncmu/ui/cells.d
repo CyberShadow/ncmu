@@ -18,6 +18,102 @@ void initLocale()
     throw new Exception("Cannot initialize a UTF-8 locale for the UI");
 }
 
+private dchar nextGlyph(ref string text)
+{
+    import std.utf : UTFException, decodeFront;
+
+    auto encoded = text;
+    try
+        return text.decodeFront;
+    catch (UTFException)
+    {
+        // Resume at the next byte so a malformed lead cannot
+        // consume the first byte of a valid character.
+        text = encoded[1 .. $];
+        return 0;
+    }
+}
+
+private int glyphColumns(dchar glyph, ref bool hasBase)
+{
+    auto columns = wcwidth(glyph);
+    if (columns == 0 && glyph != 0 && hasBase)
+        return 0;
+    hasBase = columns > 0;
+    return hasBase ? columns : 1;
+}
+
+int displayWidth(string text)
+{
+    int columns;
+    bool hasBase;
+    while (text.length)
+        columns += glyphColumns(nextGlyph(text), hasBase);
+    return columns;
+}
+
+/// Longest fitting prefix, with escapes and grapheme clusters kept whole.
+string displayPrefix(string text, int width)
+{
+    import std.ascii : isHexDigit;
+    import std.uni : graphemeStride;
+    import std.utf : UTFException;
+
+    auto rest = text;
+    bool hasBase;
+    while (rest.length)
+    {
+        size_t length;
+        auto escaped = rest.length >= 3 && rest[0] == '%' &&
+            isHexDigit(rest[1]) && isHexDigit(rest[2]);
+        auto last = escaped ? 2 : 0;
+        try
+            length = last + graphemeStride(rest, last);
+        catch (UTFException)
+        {
+            auto tail = rest[last .. $];
+            nextGlyph(tail);
+            length = rest.length - tail.length;
+        }
+        auto cluster = rest[0 .. length];
+        while (cluster.length)
+            width -= glyphColumns(nextGlyph(cluster), hasBase);
+        if (width < 0)
+            break;
+        rest = rest[length .. $];
+    }
+    return text[0 .. text.length - rest.length];
+}
+
+string[] wrapText(string text, int width)
+{
+    import std.string : split;
+
+    string[] lines;
+    string line;
+    int used;
+    foreach (word; text.split)
+    {
+        auto columns = displayWidth(word);
+        if (used && used + 1 + columns > width)
+        {
+            lines ~= line;
+            line = null;
+            used = 0;
+        }
+        if (used)
+        {
+            line ~= ' ';
+            ++used;
+        }
+        line ~= word;
+        used += columns;
+    }
+    if (used)
+        lines ~= line;
+    return lines;
+}
+
 enum Attr : ubyte { normal, bold }
 
 struct Cell
@@ -57,53 +153,29 @@ struct CellBuffer
 
     int put(int x, int y, int count, string text, Cell style = Cell.init)
     {
-        import std.utf : UTFException, decodeFront;
-
         assert(x >= 0 && count >= 0 && x + count <= width);
         int start = x;
-        int end = x + count;
+        auto prefix = displayPrefix(text, count);
+        bool clipped = prefix.length != text.length;
+        if (clipped && count)
+            prefix = displayPrefix(prefix, count - 1);
+        text = prefix;
         int last = x;
         size_t marks;
         bool hasBase;
         style.marks[] = 0;
         while (text.length)
         {
-            auto encoded = text;
-            dchar ch;
-            try
-                ch = text.decodeFront;
-            catch (UTFException)
-            {
-                // Resume at the next byte so a malformed lead cannot
-                // consume the first byte of a valid character.
-                text = encoded[1 .. $];
-                ch = 0;
-            }
-            auto columns = wcwidth(ch);
-            if (columns == 0 && ch != 0 && hasBase)
+            auto ch = nextGlyph(text);
+            auto columns = glyphColumns(ch, hasBase);
+            if (columns == 0)
             {
                 if (marks < style.marks.length)
                     at(last, y).marks[marks++] = ch;
                 continue;
             }
-            hasBase = columns > 0;
             if (!hasBase)
-            {
                 ch = '?';
-                columns = 1;
-            }
-            if (x + columns > end)
-            {
-                if (count == 0)
-                    break;
-                if (x == end)
-                    x = last;
-                style.glyph = '…';
-                fill(x, y, 1, style);
-                style.glyph = ' ';
-                fill(x + 1, y, end - x - 1, style);
-                return count;
-            }
             last = x;
             marks = 0;
             style.glyph = ch;
@@ -113,6 +185,14 @@ struct CellBuffer
                 style.glyph = 0;
                 at(x++, y) = style;
             }
+        }
+        if (clipped && count)
+        {
+            style.glyph = '…';
+            at(x++, y) = style;
+            style.glyph = ' ';
+            fill(x, y, start + count - x, style);
+            return count;
         }
         return x - start;
     }
@@ -180,4 +260,18 @@ unittest // A replacement is never a base for a combining mark.
     }
     assert(screen.put(0, 3, screen.width, "?\u0301b") == 2);
     assert(screen.at(0, 3).glyph == '?' && screen.at(0, 3).marks[0] == '\u0301');
+}
+
+unittest // Ellipsizing keeps escaped bytes and grapheme clusters whole.
+{
+    initLocale();
+    auto screen = CellBuffer(5, 3);
+    screen.put(0, 0, 4, "U%FF 界界");
+    assert(screen.at(0, 0).glyph == 'U' && screen.at(1, 0).glyph == '…');
+    screen.put(0, 1, 5, "U%FF 界界");
+    assert(screen.at(1, 1).glyph == '%' && screen.at(3, 1).glyph == 'F');
+    assert(screen.at(4, 1).glyph == '…');
+    assert(displayPrefix("U%FF 界界", 3) == "U");
+    assert(displayPrefix("🇬🇧!", displayWidth("🇬")) == "");
+    assert(displayPrefix("e\u0301x", 1) == "e\u0301");
 }

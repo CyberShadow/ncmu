@@ -1,7 +1,7 @@
 module ncmu.view.bars;
 
-import ncmu.model.v2 : TypeInfo;
-import ncmu.model.palette : Color, MUTED, PARENT_SPAN, SELECTED_PARENT_SPAN, SELECTED_TRACK, TRACK;
+import ncmu.model.palette : TypeInfo;
+import ncmu.model.palette : Color, PARENT_SPAN, SELECTED_PARENT_SPAN, SELECTED_TRACK, TRACK;
 
 struct BarCell
 {
@@ -95,31 +95,6 @@ BarRun[] alignedRuns(int width, long scale, long start, long end, long parentSta
     return runs;
 }
 
-BarRun[] rssRuns(int width, long scale, long start, long end)
-{
-    import std.algorithm : min;
-
-    assert(width >= 0);
-    BarRun[] runs;
-    int eighths = 8 * width;
-    if (start < 0)
-    {
-        runs.appendRun(eighths, TRACK);
-        return runs;
-    }
-    int left = cast(int) mapPosition(start, eighths, scale);
-    int right = cast(int) mapPosition(end, eighths, scale);
-    if (width > 0 && end > start && left == right)
-    {
-        left = min(left, eighths - 1);
-        right = left + 1;
-    }
-    runs.appendRun(left, TRACK);
-    runs.appendRun(right, MUTED);
-    runs.appendRun(eighths, TRACK);
-    return runs;
-}
-
 BarCell[] renderRuns(const(BarRun)[] runs, bool selected = false)
 {
     import std.algorithm : any, min;
@@ -147,6 +122,8 @@ BarCell[] renderRuns(const(BarRun)[] runs, bool selected = false)
 
         size_t right = index + 1;
         int greatest;
+        auto hatched = index;
+        int hatchCoverage = left.hatched ? left.end - start : 0;
         int position = left.end;
         for (size_t j = right; position < end; ++j)
         {
@@ -155,6 +132,11 @@ BarCell[] renderRuns(const(BarRun)[] runs, bool selected = false)
             {
                 greatest = coverage;
                 right = j;
+            }
+            if (runs[j].hatched && coverage > hatchCoverage)
+            {
+                hatchCoverage = coverage;
+                hatched = j;
             }
             if (coverage > fallbackCoverage && isPainted(runs[j].color))
             {
@@ -165,7 +147,10 @@ BarCell[] renderRuns(const(BarRun)[] runs, bool selected = false)
             position += coverage;
         }
         static immutable dstring blocks = "▏▎▍▌▋▊▉";
-        cell = BarCell(blocks[left.end - start - 1], left.color, runs[right].color);
+        // A terminal cell has one glyph, so the hatch takes precedence
+        // over a fractional block whenever any part of the cell is hatched.
+        cell = hatchCoverage ? BarCell('░', runs[hatched].color, TRACK) :
+            BarCell(blocks[left.end - start - 1], left.color, runs[right].color);
     }
     if (fallbackCoverage > 0 &&
         !cells.any!(cell => isPainted(cell.bg) || (cell.glyph != ' ' && isPainted(cell.fg))))
@@ -273,23 +258,8 @@ unittest
         auto type = source ? plain : hatched;
         auto runs = alignedRuns(2, 16, 0, 12, 0, 16, [12L], [type], source);
         assert(renderRuns(runs) ==
-            [BarCell('░', type.color, TRACK), BarCell('▌', type.color, PARENT_SPAN)]);
+            [BarCell('░', type.color, TRACK), BarCell('░', type.color, TRACK)]);
     }
-}
-
-unittest
-{
-    auto shortBar = rssRuns(4, 32, 8, 16);
-    auto longBar = rssRuns(4, 32, 8, 24);
-    assert(shortBar == [BarRun(8, TRACK), BarRun(16, MUTED), BarRun(32, TRACK)]);
-    assert(longBar == [BarRun(8, TRACK), BarRun(24, MUTED), BarRun(32, TRACK)]);
-    auto missing = rssRuns(4, 32, -1, -1);
-    assert(missing == [BarRun(32, TRACK)]);
-    assert(renderRuns(missing, true) ==
-        [BarCell(' ', SELECTED_TRACK, SELECTED_TRACK), BarCell(' ', SELECTED_TRACK, SELECTED_TRACK),
-         BarCell(' ', SELECTED_TRACK, SELECTED_TRACK), BarCell(' ', SELECTED_TRACK, SELECTED_TRACK)]);
-    assert(renderRuns(rssRuns(1, 1000, 500, 503)) == [BarCell('▌', TRACK, MUTED)]);
-    assert(rssRuns(40, long.max, 0, long.max) == [BarRun(320, MUTED)]);
 }
 
 unittest
@@ -301,4 +271,16 @@ unittest
     auto c = typePalette[2].color;
     assert(renderRuns([BarRun(2, a), BarRun(4, b), BarRun(8, c)]) == [BarCell('▎', a, c)]);
     assert(renderRuns([BarRun(2, a), BarRun(5, b), BarRun(8, c)]) == [BarCell('▎', a, b)]);
+}
+
+unittest // A hatch survives an eighth-cell run even between larger runs.
+{
+    import ncmu.model.palette : typePalette;
+
+    auto colour = typePalette[0].color;
+    auto hatch = typePalette[8].color;
+    assert(renderRuns([BarRun(3, colour), BarRun(4, hatch, true), BarRun(8, PARENT_SPAN)]) ==
+        [BarCell('░', hatch, TRACK)]);
+    assert(renderRuns([BarRun(1, hatch, true), BarRun(8, PARENT_SPAN)], true) ==
+        [BarCell('░', hatch, SELECTED_TRACK)]);
 }

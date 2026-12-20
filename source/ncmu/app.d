@@ -3,7 +3,7 @@ module ncmu.app;
 import core.time : MonoTime;
 import std.algorithm : clamp, min;
 import deimos.ncurses;
-import ncmu.model.v2 : Axis, Model;
+import ncmu.model.model : Model;
 import ncmu.ui.render : Geometry, helpScrollLimit, render;
 import ncmu.ui.terminal : ColorMode, Terminal, resizeKey;
 import ncmu.view.layout : Row;
@@ -11,15 +11,12 @@ import ncmu.view.state : Navigate, ViewState;
 
 int run(Model model, ColorMode mode)
 {
-    ViewState view;
-    auto tree = view.tree(model);
-    auto state = &view.current();
-    state.bind(tree, view.measure);
+    auto state = ViewState(model);
 
     auto terminal = Terminal(mode);
     bool showPanel = true;
     int helpOffset = -1;
-    auto geometry = Geometry(terminal.width, terminal.height, showPanel, tree.types);
+    auto geometry = Geometry(terminal.width, terminal.height, showPanel);
     Row[] rows;
     bool rearrange = true;
 
@@ -27,35 +24,26 @@ int run(Model model, ColorMode mode)
     {
         if (rearrange && !geometry.tooSmall)
         {
-            rows = state.arrange(tree, geometry.listHeight, geometry.nameWidth, view.measure);
+            rows = state.arrange(geometry.listHeight, geometry.nameWidth);
             rearrange = false;
         }
     }
 
     void resize()
     {
-        geometry = Geometry(terminal.width, terminal.height, showPanel, tree.types);
+        geometry = Geometry(terminal.width, terminal.height, showPanel);
         // A hidden overlay cannot consume keys while the diagnostic is visible.
         if (geometry.tooSmall)
             helpOffset = -1;
         else if (helpOffset >= 0)
-            helpOffset = min(helpOffset, helpScrollLimit(geometry.width, geometry.height));
+            helpOffset = min(helpOffset, helpScrollLimit(geometry.width, geometry.height, state, model));
         rearrange = true;
-    }
-
-    void switchView()
-    {
-        tree = view.tree(model);
-        state = &view.current();
-        state.bind(tree, view.measure);
-        state.message = null;
-        resize();
     }
 
     void draw(MonoTime start, bool fromInput)
     {
         arrange();
-        auto buffer = render(model, tree, *state, rows, geometry, helpOffset, view.id(model));
+        auto buffer = render(model, state, rows, geometry, helpOffset).buffer;
         terminal.flush(buffer);
         terminal.present(MonoTime.currTime - start, fromInput);
     }
@@ -81,7 +69,7 @@ int run(Model model, ColorMode mode)
                 resize();
             else if (helpOffset >= 0)
             {
-                auto limit = helpScrollLimit(geometry.width, geometry.height);
+                auto limit = helpScrollLimit(geometry.width, geometry.height, state, model);
                 if (limit == 0)
                 {
                     helpOffset = -1;
@@ -113,32 +101,15 @@ int run(Model model, ColorMode mode)
                         continue;
                     case 12: terminal.forceRedraw(); continue;
                     case '\t': showPanel = !showPanel; resize(); continue;
-                    case '1', '2', '3', '4':
-                        view.axis = cast(Axis)(key - '1');
-                        switchView();
+                    case '1', '2', '3', '4', '5', '6', '7':
+                        arrange();
+                        if (!geometry.tooSmall)
+                            if (auto node = state.splitTarget(rows))
+                                rearrange = state.split(node, state.splitForKey(key), geometry.listHeight);
                         continue;
-                    case 'm':
-                        view.nextPerspective(model);
-                        switchView();
-                        continue;
-                    case 'a':
-                        if (view.axis == Axis.processes)
-                        {
-                            view.nextAccounting(model);
-                            switchView();
-                        }
-                        else
-                            state.message = "accounting applies to processes";
-                        continue;
-                    case 't':
-                        if (view.axis == Axis.processes)
-                        {
-                            view.toggleGrouping(model);
-                            switchView();
-                        }
-                        else
-                            state.message = "grouping applies to processes";
-                        continue;
+                    case 's': state.toggleTotal(); rearrange = true; continue;
+                    case 'a': state.toggleAccounting(); rearrange = true; continue;
+                    case 'c': state.cycleColour(); rearrange = true; continue;
                     case 'j', KEY_DOWN: action = Navigate.down; break;
                     case 'k', KEY_UP: action = Navigate.up; break;
                     case KEY_NPAGE: action = Navigate.pageDown; break;
@@ -153,7 +124,7 @@ int run(Model model, ColorMode mode)
                     default: continue;
                 }
                 arrange();
-                rearrange = state.navigate(action, rows, geometry.listHeight, view.measure) || rearrange;
+                rearrange = state.navigate(action, rows, geometry.listHeight) || rearrange;
             }
         }
         while ((key = terminal.readKey()) != ERR);

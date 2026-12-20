@@ -1,6 +1,12 @@
 module ncmu.model.palette;
 
-import ncmu.model.v2 : TypeInfo;
+struct TypeInfo
+{
+    string name;
+    Color color;
+    bool hatched;
+    string legend;
+}
 
 struct Color
 {

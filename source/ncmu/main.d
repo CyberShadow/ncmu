@@ -3,7 +3,7 @@ module ncmu.main;
 import std.stdio : stderr;
 import ncmu.app : run;
 import ncmu.ui.terminal : ColorMode;
-import ncmu.model.json_v2 : loadModel;
+import ncmu.model.json : loadModel;
 
 int main(string[] args)
 {
@@ -32,7 +32,14 @@ int main(string[] args)
 
     try
     {
+        import core.time : MonoTime;
+        import std.process : environment;
+
+        auto start = MonoTime.currTime;
         auto model = loadModel(args[modelArg]);
+        if (environment.get("NCMU_FRAME_STATS", "") == "1")
+            stderr.writefln("NCMU_FRAME_STATS load=%.3f ms",
+                (MonoTime.currTime - start).total!"usecs" / 1000.0);
         return run(model, mode);
     }
     catch (Exception error)

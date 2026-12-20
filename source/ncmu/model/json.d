@@ -174,6 +174,8 @@ private struct Loader
         }
     }
 
+    bool[7] usedSplitKeys;
+
     Hierarchy readHierarchy(size_t index, DimensionId dim, HierarchyId hierarchyId, string path)
     {
         auto f = select!(["id", "label", "key", "direct_label", "parent", "name",
@@ -182,7 +184,13 @@ private struct Loader
         Hierarchy h;
         h.dimension = dim;
         h.label = str(f[1], memberPath(path, "label"));
-        h.key = str(f[2], memberPath(path, "key"));
+        auto keyPath = memberPath(path, "key");
+        h.key = str(f[2], keyPath);
+        enforce(h.key.length == 1 && h.key[0] >= '1' && h.key[0] <= '7',
+            keyPath ~ ": expected a split key from 1 to 7");
+        auto keyIndex = h.key[0] - '1';
+        enforce(!usedSplitKeys[keyIndex], keyPath ~ ": duplicate split key");
+        usedSplitKeys[keyIndex] = true;
         h.directLabel = str(f[3], memberPath(path, "direct_label"));
 
         foreach (i, entry; items(f[4], Kind.array, memberPath(path, "parent")))

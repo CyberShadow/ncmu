@@ -18,8 +18,8 @@ import pyte
 
 
 TIMEOUT = 5
-RIGHT = b"\x1bOC"
-LEFT = b"\x1bOD"
+HOME = b"\x1bOH"
+END = b"\x1bOF"
 
 
 class Terminal:
@@ -80,22 +80,21 @@ class Terminal:
         status = self.process.wait(timeout=max(0, deadline - time.monotonic()))
         assert status == 0, (status, self.output[-4096:])
 
-    def breadcrumb(self, name, size):
-        assert self.screen.display[3].split() == (name + " " + size).split(), (
-            self.screen.display[3]
-        )
+    def tree_row(self, name):
+        for row, line in enumerate(self.screen.display[8:-6], start=8):
+            if line[57:].rstrip().endswith(name):
+                return row, line
+        raise AssertionError(f"Missing tree row {name!r}: {self.screen.display}")
 
-    def selected(self, row, name, size):
-        line = self.screen.display[row]
-        assert line[47] == "▏", line
-        assert line[48:56] == size, line
-        assert line[57:].rstrip().endswith(name), line
-        cells = self.screen.buffer[row]
-        # xterm index 237 is the palette's selection background.
-        assert all(cells[x].bg == "3a3a3a" for x in range(47, len(line))), line
+    def select(self, name):
+        row, _ = self.tree_row(name)
+        self.key(HOME)
+        if row > 8:
+            self.key(b"j" * (row - 8))
+        assert self.screen.display[row][47] == "▏", self.screen.display[row]
 
-    def has_tree_row(self, name):
-        return any(line[57:].rstrip().endswith(name) for line in self.screen.display[8:-5])
+    def panel(self):
+        return " ".join(" ".join(line[:29] for line in self.screen.display[7:-6]).split())
 
 
 def set_size(fd, width, height):
@@ -145,135 +144,73 @@ def navigation(binary, fixture):
     with run(binary, fixture) as terminal:
         terminal.frame()
         screen = terminal.screen
-        assert screen.display[1].startswith(" [1 Type]"), screen.display[1]
-        terminal.breadcrumb("RAM", "6.05 KiB")
-        headings = screen.display[6]
-        assert headings[30:47].strip() == "SHARE OF VIEW", headings
-        assert headings[48:56].strip() == "SIZE", headings
-        assert headings[60:].strip() == "NAME", headings
-        terminal.selected(8, "Free", "4.00 KiB")
-        # xterm indexes 103 (Free) and 240 (selected parent span), decoded by pyte.
-        assert screen.buffer[8][30].bg == "8787af"
-        edge = screen.buffer[8][41]
-        assert (edge.data, edge.fg, edge.bg) == ("▎", "8787af", "585858"), edge
-        assert terminal.has_tree_row("fixture filesystem")
+        buttons = screen.display[1]
+        assert "[1 Type]" in buttons, buttons
+        assert screen.buffer[1][buttons.index("[1 Type]")].bg == "3a3a3a"
+        assert screen.display[3].strip().startswith("RAM ")
+        assert screen.display[8][47] == "▏", screen.display[8]
+        assert screen.display[8][57:].strip().endswith("RAM"), screen.display[8]
 
-        terminal.key(b"j")
-        terminal.selected(9, "Cached files", "1.95 KiB")
-        assert screen.buffer[8][30].bg == "8787af"
-        assert screen.buffer[8][41].bg == "4e4e4e"
-        assert screen.buffer[8][48].bg == "121212"
-
-        terminal.key(b" ")
-        assert not terminal.has_tree_row("fixture filesystem")
-        terminal.key(RIGHT)
-        assert terminal.has_tree_row("fixture filesystem")
-        terminal.key(RIGHT)
-        terminal.breadcrumb("RAM", "6.05 KiB")
-        terminal.selected(10, "fixture filesystem", "1.95 KiB")
-        terminal.key(b"k")
-        terminal.selected(9, "Cached files", "1.95 KiB")
-
-        terminal.key(b"\r")
-        terminal.breadcrumb("RAM › Cached files", "1.95 KiB")
-        terminal.selected(8, "fixture filesystem", "1.95 KiB")
-        assert terminal.has_tree_row("File data")
-
-        terminal.key(b"j")
-        terminal.selected(9, "Btrfs metadata", "1.56 KiB")
-        terminal.key(LEFT)
-        terminal.selected(8, "fixture filesystem", "1.95 KiB")
-        terminal.key(LEFT)
-        assert not terminal.has_tree_row("File data")
-        terminal.key(LEFT)
-        terminal.breadcrumb("RAM › Cached files", "1.95 KiB")
-        terminal.selected(8, "fixture filesystem", "1.95 KiB")
-
-        terminal.key(b"\x1b", timeout=0.8)
-        terminal.breadcrumb("RAM", "6.05 KiB")
-        terminal.selected(9, "Cached files", "1.95 KiB")
-        assert terminal.has_tree_row("File data")
-
-        terminal.key(b"\r")
-        terminal.breadcrumb("RAM › Cached files", "1.95 KiB")
-        terminal.key(b"q")
-        terminal.breadcrumb("RAM", "6.05 KiB")
-        terminal.selected(9, "Cached files", "1.95 KiB")
-        terminal.key(b"\x1b", timeout=0.8)
-        terminal.breadcrumb("RAM", "6.05 KiB")
-        terminal.selected(9, "Cached files", "1.95 KiB")
-
-        terminal.key(b"\r")
-        terminal.breadcrumb("RAM › Cached files", "1.95 KiB")
-        terminal.key(b"?")
-        assert screen.display[0].strip() == "ncmu Help", screen.display[0]
-        terminal.resize(50, 10)
-        assert screen.display[0].startswith("Window too small"), screen.display[0]
-        terminal.key(b"?")
-        assert screen.display[0].startswith("Window too small"), screen.display[0]
-        terminal.key(b"\x7f")
-        assert screen.display[0].startswith("Window too small"), screen.display[0]
-        terminal.resize(100, 30)
-        terminal.breadcrumb("RAM", "6.05 KiB")
-        terminal.selected(9, "Cached files", "1.95 KiB")
-
-        terminal.key(b"2")
-        assert screen.display[1].strip() == "1 Type  [2 Units]  3 Processes  4 Files"
-        terminal.key(b"j")
-        terminal.selected(9, "fixture.service", "    12 B")
-        terminal.key(b"m")
-        assert "Swap ·" in screen.display[0], screen.display[0]
-        terminal.breadcrumb("Swap", "36 B")
-        terminal.selected(9, "fixture.service", "    12 B")
-
-        terminal.key(b"m")
-        assert "Not yet on disk ·" in screen.display[0], screen.display[0]
-        terminal.key(b"m")
         terminal.key(b"3")
-        assert "[3 Processes]" in screen.display[1], screen.display[1]
-        assert "parent tree" in screen.display[1], screen.display[1]
-        terminal.key(b"j")
-        terminal.selected(9, "fixture-alpha (101)", "     9 B")
-        terminal.key(b"a")
-        assert "RAM · represented ·" in screen.display[0], screen.display[0]
-        terminal.selected(8, "fixture-alpha (101)", "    10 B")
-        terminal.key(b"t")
-        assert "program grouping" in screen.display[1], screen.display[1]
-        terminal.selected(8, "fixture-alpha", "    10 B")
+        terminal.tree_row("user.slice")
+        assert "›by unit›" in screen.display[3]
         terminal.key(b"1")
-        terminal.selected(9, "Cached files", "1.95 KiB")
-
-        terminal.resize(80, 24)
-        terminal.breadcrumb("RAM", "6.05 KiB")
-        assert screen.display[6].startswith(" SELECTED"), screen.display[6]
-        terminal.key(b"?")
-        assert screen.display[0].strip() == "ncmu Help", screen.display[0]
-        terminal.key(b"\x1b")
-        terminal.breadcrumb("RAM", "6.05 KiB")
-
-        terminal.resize(60, 16)
-        assert "? Help" in screen.display[-1] and "q Quit" in screen.display[-1]
-        terminal.key(b"\x1bOH")
+        terminal.select("Cached files")
+        terminal.key(b"l")
+        terminal.select("File data")
+        assert "Split by: File (continued from Type)" in terminal.panel(), terminal.panel()
         terminal.key(b"\r")
-        footer = screen.display[-1]
-        assert "no children" in footer and "? Help" in footer and "q Quit" in footer, footer
-        legend = "\n".join(screen.display[-6:-2])
-        for label in ("Reserved at boot", "Unexplained", "Unresolved cache"):
-            assert label in legend, legend
+        assert screen.display[8][47] == "▏" and screen.display[8].rstrip().endswith("File data")
+        terminal.key(b"1")
+        assert "Type is fully split here" in screen.display[-1], screen.display[-1]
+        terminal.key(b" ")
+        assert not any(line[57:].rstrip().endswith(" /") for line in screen.display[8:-6])
+        terminal.key(b"6")
+        terminal.tree_row("/")
+        assert "[6 File]•" in screen.display[1]
+        terminal.key(b"q")
+        assert screen.display[8][47] == "▏" and screen.display[8].rstrip().endswith("RAM")
+
+        terminal.key(b"s")
+        terminal.key(b"2")
+        terminal.tree_row("Swap")
+        terminal.key(b"s")
+        assert "[2 Location]" not in screen.display[1]
+        assert not any(line[57:].rstrip().endswith(" Swap") for line in screen.display[8:-6])
+        terminal.key(b"s")
+        terminal.tree_row("Swap")
+        assert "RAM + swap" in screen.display[0]
+        terminal.key(b"c")
+        legend = "\n".join(screen.display[-5:-2])
+        assert all(label in legend for label in ("RAM", "Swap")), legend
+        terminal.key(b"s")
+
+        terminal.key(b"4")
+        terminal.select("shell (10)")
+        _, fair = terminal.tree_row("shell (10)")
+        assert "15.6 KiB" in fair, fair
+        terminal.key(b"a")
+        assert "represented" in screen.display[0]
+        _, represented = terminal.tree_row("shell (10)")
+        assert "15.7 KiB" in represented and represented[47] == "▏", represented
+
+        terminal.key(b"l")
+        terminal.select("editor (11)")
+        panel = terminal.panel()
+        for metric in ("Fair: 13.2 KiB", "Represented: 12.4 KiB", "RSS: 1.56 KiB"):
+            assert metric in panel, panel
+
         terminal.key(b"?")
-        assert screen.display[0].strip() == "ncmu Help", screen.display[0]
-        assert "Everything they use" not in "\n".join(screen.display)
-        before = screen.display[1]
-        terminal.key(b"\x1bOB")
-        assert screen.display[1] != before
-        terminal.key(b"\x1b[6~")
-        scrolled = " ".join(" ".join(screen.display).split())
-        assert "Everything they use counts mapped bytes, including shared bytes." in scrolled, scrolled
-        assert "Represented assigns each page wholly" in scrolled
-        terminal.key(b"\x1b[5~")
-        assert screen.display[1] == before
+        assert screen.display[0].strip() == "ncmu Help"
+        help_text = " ".join(" ".join(screen.display).split())
+        for control in ("1–7 Split", "s Toggle RAM", "a Toggle fair share", "c Cycle colouring"):
+            assert control in help_text, help_text
         terminal.key(b"\x1b")
-        terminal.breadcrumb("RAM", "6.05 KiB")
+
+        for width in (80, 60):
+            terminal.resize(width, 16)
+            assert all(label in screen.display[5] for label in ("SHARE OF VIEW", "SIZE", "NAME"))
+            assert "7 State" in screen.display[1] and "q Quit" in screen.display[-1]
         terminal.quit()
 
         stats = re.search(
@@ -292,7 +229,7 @@ def indexed_colors(binary, fixture):
         terminal.key(b"j")
         terminal.quit()
         sgr = re.findall(rb"\x1b\[([\d:;]+)m", terminal.output)
-        for indexed in (b"38;5;103", b"48;5;103", b"48;5;239", b"48;5;240"):
+        for indexed in (b"38;5;153", b"48;5;237"):
             assert any(re.search(rb"(?:^|;)" + indexed + rb"(?:;|$)", code) for code in sgr), (
                 indexed, sgr
             )
@@ -303,13 +240,9 @@ def ansi_colors(binary, fixture):
     with run(binary, fixture, TERM="xterm") as terminal:
         terminal.frame()
         screen = terminal.screen
-        edge = screen.buffer[8][41]
-        assert (edge.data, edge.fg, edge.bg) == ("▎", "white", "black"), edge
         cue = screen.buffer[8][47]
-        assert (cue.data, cue.fg, cue.bg) == ("▏", "white", "blue"), cue
+        assert (cue.data, cue.bg) == ("▏", "blue"), cue
         terminal.key(b"j")
-        edge = screen.buffer[8][41]
-        assert (edge.data, edge.fg, edge.bg) == ("▎", "white", "green"), edge
         assert screen.buffer[8][47].data == " "
         assert screen.buffer[9][47].data == "▏"
         terminal.quit()
@@ -329,7 +262,7 @@ def kernel_size(binary, fixture):
         terminal.frame()
         assert terminal.screen.display[0].startswith("Window too small")
         terminal.resize(60, 16)
-        terminal.breadcrumb("RAM", "6.05 KiB")
+        assert terminal.screen.display[3].strip().startswith("RAM ")
         terminal.quit()
 
 
@@ -345,19 +278,15 @@ def monochrome(binary, fixture):
 def resize_keeps_scrolled_rows(binary, fixture):
     with run(binary, fixture) as terminal:
         terminal.frame()
-        terminal.key(b"\x1bOF")
+        terminal.key(END)
+        selected = terminal.screen.display[3].split()
+        assert selected[1] == "›", selected
         terminal.resize(60, 16)
-        terminal.key(b"j")
-
-        def pin_is_visible():
-            return any(line.rstrip().endswith("Unresolved cache") and
-                       ("├─" in line or "└─" in line) for line in terminal.screen.display)
-
-        assert pin_is_visible()
-        terminal.resize(60, 16)
-        assert pin_is_visible()
+        assert terminal.screen.display[3].split() == selected
+        assert any(line[14] == "▏" for line in terminal.screen.display[7:-6])
         terminal.key(b"\t")
-        assert pin_is_visible()
+        assert terminal.screen.display[3].split() == selected
+        assert any(line[14] == "▏" for line in terminal.screen.display[7:-6])
         terminal.quit()
 
 

@@ -339,3 +339,20 @@ unittest // Process metadata and pruned counts use the full unsigned integer ran
         document["processes"]["10"][field] = JSONValue(0);
     }
 }
+
+unittest // Split keys must form a unique permutation of 1 through 7.
+{
+    foreach (key; ["", "8", "12", "1"])
+    {
+        auto document = fixture();
+        document["dimensions"].array[1]["hierarchies"].array[0]["key"] = JSONValue(key);
+        assertRejected(document, "$.dimensions[1].hierarchies[0].key");
+    }
+
+    auto document = fixture();
+    document["dimensions"].array[2]["hierarchies"].array[0]["key"] = JSONValue("6");
+    document["dimensions"].array[4]["hierarchies"].array[0]["key"] = JSONValue("3");
+    auto model = parseModel(document.toString());
+    assert(model.hierarchies[HierarchyId.file].key == "3");
+    assert(model.hierarchies[HierarchyId.unit].key == "6");
+}
