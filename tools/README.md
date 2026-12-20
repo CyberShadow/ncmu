@@ -26,18 +26,42 @@ ncmu_python="$(nix-build --no-out-link --expr '
 ')"
 sudo "$ncmu_python/bin/python" -I tools/memory-snapshot/capture.py "$PWD/-/ncmu-snapshot"
 sudo "$ncmu_python/bin/python" -IB tools/cache-census/census.py "$PWD/-/cache-census.json"
-sudo "$ncmu_python/bin/python" -IB tools/memory-model/build-model.py ./-/ncmu-snapshot ./-/model-before-census.json.gz
-sudo "$ncmu_python/bin/python" -IB tools/merge-cache-census.py ./-/model-before-census.json.gz ./-/cache-census.json ./-/model.json.gz
-sudo "$ncmu_python/bin/python" -IB tools/memory-model/model-summary.py ./-/model.json.gz
+sudo "$ncmu_python/bin/python" -IB tools/memory-model/build-model.py ./-/ncmu-snapshot ./-/model-v3-before-census.json.gz
+sudo "$ncmu_python/bin/python" -IB tools/merge-cache-census.py ./-/model-v3-before-census.json.gz ./-/cache-census.json ./-/model-v3.json.gz
+sudo "$ncmu_python/bin/python" -IB tools/memory-model/model-summary.py ./-/model-v3.json.gz type=Kernel
 ```
 
-The last three commands can run without `sudo` when the current account
-has read access to their inputs. The capture tool supplies
+The snapshot and census represent filesystem names as byte strings in
+the producer's filesystem decoding. The model tools normalize those
+names to UTF-8 with surrogateescape when reading the source JSON.
+
+The commands use sudo to read the private root-owned capture and census.
+The builder emits schema-v3 factors and prunes small file, PID and vmalloc-caller values at
+1 MiB by default. Change the threshold with `--threshold BYTES`.
+Slab cache names survive pruning so the merge can read each cache budget.
+For directory-level slab attribution, pass `--dentries` to the collector.
+Without it, the merge still uses file and inode census totals and leaves
+dentry attribution unchanged.
+The census merge uses measured bytes. Directory rankings can prove
+bytes whose exact placement is unknown. They appear in an
+`<unresolved directory>` row, and the budget beyond measured coverage
+appears as `<not identified>`. An over-budget superblock part is
+skipped as a whole. If the surviving parts exceed a shared snapshot
+budget, all parts drawing on that budget are skipped. The merge
+continues with independent parts, warns on stderr and records
+rejections in the model. Genuine input errors still fail the merge.
+The capture tool supplies
 `manifest.json` on completion. For an interrupted capture with no
 manifest, pass `--captured-at` with a capture start in
 `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)` form. For an older census
 with no `captured_at` field, pass `--census-date` with a date
 (`YYYY-MM-DD`) or a timestamp in the same form.
+
+The summary accepts a top-level name literally, including `file=/` and
+`file=/mnt`. For nested paths or a name beginning with `[`, pass a JSON
+array of names, for example `'file=["/mnt","documents"]'`. Factor lines
+identify the filtered factor and the factors whose full distributions
+are shown because their joint with the constraint is unknown.
 
 Run the synthetic model checks with
 `python3 -IB tools/model-self-test.py` in the same NumPy environment.
