@@ -1,187 +1,303 @@
-# ncmu memory model v2
+# Memory model schema v3
 
-The model is gzip-compressed JSON. All tree sizes and composition values
-are integer bytes. The capture input is read-only. Keep the output local
-because it contains host paths, unit names and process metadata.
+The model is a gzip-compressed JSON object. The test fixture uses the same
+JSON without gzip. The text encoding escapes literal percent signs as
+`%25` and invalid UTF-8 bytes 0x80–0xFF as uppercase `%HH`. Decode these
+escapes in a single pass so `%25FF` means the literal text `%FF`.
 
-```sh
-python3 -I tools/memory-model/build-model.py /path/to/ncmu-snapshot output/model.json.gz
-python3 -I tools/memory-model/model-summary.py output/model.json.gz ram type Kernel --depth 2
-```
+## Object layout
 
-The builder uses NumPy and supports the specified interrupted format 1
-capture with 4 KiB pages and little-endian records. The inspector uses
-only the standard library. The default pruning threshold is 1 MiB,
-configurable with `--threshold`.
+- `schema_version` is the integer 3. `captured_at` is a zoned ISO-8601
+  timestamp. `provenance` is an array of source notes.
+- `dimensions` is an array of objects with `id`, `label` and `hierarchies`.
+  The six dimension IDs are `type`, `location`, `unit`, `process`, `file`
+  and `state`. The process dimension has two hierarchies, `process` and
+  `program`. Every other dimension has one hierarchy with its dimension ID.
+- `blocks` is an array of objects with a `source` string, `totals`
+  `[fair, represented]` in bytes and a `factors` array. The snapshot
+  builder uses the source names `Measured`, `Unmapped disk cache`, `Slab`,
+  `vmalloc` and `Logical swap`.
+- Each factor has `dimensions` and a parallel `columns` array containing
+  one integer array per dimension. The same row index addresses every
+  column and the `fair` and `represented` byte arrays. Within one factor,
+  each tuple of dimension column values occurs at most once. Each dimension appears
+  in exactly one factor per block. Every factor sums to its block totals
+  independently in both accountings. All byte counts are nonnegative
+  integers. The location column determines the RAM and logical swap totals.
+  The builder checks both against the snapshot budgets.
+- `processes` is keyed by decimal PID. Records contain `program`, `comm`,
+  `ppid`, `uid`, `unit`, `rss_bytes` and `swap_ref_bytes`. These counts
+  describe captured references.
+- `diagnostics` is opaque to the D loader. It holds the builder's
+  `files`, `resident_vmas`, `groups` and other capture diagnostics.
 
-## Model metadata
+Each hierarchy has an `id`, a display `label`, a keyboard `key` and a
+`direct_label` for the child containing facts exactly at a split constraint.
+Node indices address the parallel `parent` and `name` arrays. Node 0 has
+parent −1 and an empty name. Every other parent precedes its child and
+siblings have unique names. `role` is a node-indexed array of nulls or the
+strings `outside`, `remainder` and `pruned`. Missing trailing entries also
+mean null. A pruned node has a positive integer in `count`, keyed by its
+decimal node index. Outside values indicate that the dimension does not
+apply. Remainder values indicate that part of the attribution is unknown.
 
-- `schema_version` is the integer `2`.
-- `captured_at` is the ISO-8601 start timestamp of the snapshot with an
-  explicit timezone. The builder reads `manifest.json`'s `start` field.
-  An interrupted capture can lack the manifest, in which case the builder
-  requires `--captured-at`.
-- `provenance` is an array of strings, initially empty. The merge appends
-  `Cache split scaled from <census date> census` with the date from the
-  census's `captured_at` field. For older census files missing the
-  timestamp, the merge requires `--census-date`. Both accept a date
-  (`YYYY-MM-DD`) or a timestamp in the format below.
+`leaf` maps column values to nodes. An omitted or null array means the
+column directly stores node indices.
+The process and program leaf arrays cover the same column domain, and
+they may map several column values to the same hierarchy node. A pruned
+PID column value represents a pair of parents in the process and program
+hierarchies. Each hierarchy maps that value to its own per-parent
+`<N smaller PIDs>` node. The display label, role and count live on that
+node. Internal PIDs can own facts and stay unpruned. Both PID
+hierarchies require explicit leaf maps. At each ordinary column value
+both maps must name the same decimal PID. Its node name must be the
+corresponding `processes` record's `program` followed by ` (PID)`.
+Each ordinary PID represented in the column has exactly one value.
+Only a pruned bucket may receive more than one column value in either
+hierarchy. Pruned values pair with pruned values, with counts and
+labels local to each hierarchy. Outside and remainder values pair by
+role and name. Report mismatches at the offending leaf-map entry.
 
-Timestamps use `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`. Seconds and
-the timezone are required. The optional fraction uses a decimal point
-followed by one or more digits. Calendar and clock values must be valid.
+The Type hierarchy can have a `hints` map from decimal node indices to
+ordered continuation hierarchy IDs and a `kernel` map from decimal node
+indices to kernel terminology. Hints apply after Type is exhausted.
 
-The merge replaces the disk-cache breakdown in `ram/type` and
-`ram/files`, fitting the census to the snapshot cache budget in integer
-bytes. The replacement includes `Btrfs metadata` and `Unresolved cache`
-composition types when those categories have bytes after fitting. The
-Units tree still reflects the snapshot's cgroup charges. The merge
-rejects partial cache removal from a pruned row because the remaining
-sibling count cannot be reconstructed.
+## Grouping
 
-## Tree shape
+A block with one factor measures the joint distribution of its dimensions.
+A block with multiple factors gives separate distributions over the same
+byte total. The first discriminating factor claims each block along a path.
 
-Model files contain only valid Unicode. The builder and census merge
-process the original captured text, including non-UTF-8 bytes preserved
-with Python's surrogateescape. On write, both tools encode every string
-and object key. Each non-UTF-8 byte becomes an uppercase `%HH` escape,
-and a literal `%` becomes `%25`. Distinct names stay distinct, and the
-same text has the same spelling in snapshot and census rows. Alias
-selection compares the original paths, shortest first and then
-lexically. The merge decodes model text on read. Display tools use the
-encoded names as written.
+To split a node by a hierarchy, use the level immediately below its
+constraint in that hierarchy:
 
-`trees[perspective][axis]` supplies a root. Perspectives are `ram`,
-`swap` and `dirty`. Each has `type`, `units`, `files`,
-`processes_program_fair` and `processes_ppid_fair`. RAM adds
-`processes_{program,ppid}_{represented,exclusive}`.
+1. For an unclaimed block, examine all rows of the requested dimension's
+   factor. For a block already claimed by that factor, use its retained
+   rows. Group by the ancestor at the requested level. Rows exactly at
+   the constraint go to a child with the hierarchy's `direct_label`.
+   If an unclaimed block produces a single group, it stays unclaimed.
+   Otherwise each child retains the factor and just that group's rows.
+2. For a block claimed by another factor, examine all rows in the
+   requested dimension's factor. If they share a single ancestor at the
+   requested level, route the block's entire retained mass there. If
+   they do not, route it to a remainder child named `<not attributed>`
+   under the current constraint. That child exhausts the dimension.
 
-Process rows are named `<program> (<pid>)`. The program grouping key is
-the same program name. The builder reads the first NUL-separated field
-of the captured cmdline and takes its basename. For a title of the form
-`program: details`, it uses the prefix before the first `: ` if that
-prefix contains no slash, so per-session sshd titles group under
-`sshd`. A relative path with `: ` in its first component has the
-same form as a title and is interpreted as one. Login shell names
-retain their leading dash. A missing cmdline or empty basename falls
-back to the captured comm, as for kernel threads.
+Both accountings partition exactly at each split. Composition follows
+the same rules at the current node, with unresolved composition in the
+hatched unknown slot. A split can change the claim and therefore the
+composition. Sum hidden children directly for the `+N more` row.
 
-- `name` is the row label. Select a row by its path of names from the root.
-- A census filesystem row is an immediate child of the merged
-  `Cached files` branch in `ram/type` and `ram/files`. It includes
-  `filesystem` (type string such as `btrfs`), `device` (major:minor
-  string), and `mount` (mount path string or JSON null if no mount
-  was identified).
-- `bytes` is the size and `types` maps type names to composition bytes.
-  Byte counts are nonnegative integers, and the sum of the composition equals the size.
-  When a node has children, their sizes and per-type values sum to the
-  parent's corresponding totals, and sibling names are unique.
-  A node with both local and descendant charges gives its local charges
-  a `<direct attribution>` child.
-- `rss_bytes` on resident process nodes counts eligible mapping references
-  before fitting to the RAM budget. In swap and dirty process trees it
-  counts swap or dirty mapping references. These totals overlap across
-  processes. Values are nonnegative integers and omitted when zero. Use these as secondary
-  values with separate bar semantics.
-- `role` is optional. Its absence means an ordinary row.
-  - `remainder` denotes bytes within the axis whose attribution is
-    unresolved, such as a missing process, cgroup or path. The merge uses
-    it on `Inode only` and `Smaller files · paths unresolved`.
-  - `outside` denotes memory outside the axis, such as
-    `<not used by any process>` or `<not file memory>`.
-  - `pruned` denotes a sum of small siblings and carries a positive
-    integer `count` of the immediate siblings aggregated. Its display
-    name is `<N more under X>`. The root is at depth 0. At parent
-    depths 3 through 17, the builder considers children in descending
-    byte order, breaking ties by name. It prunes an observed child if
-    its size is below the threshold or 160 children have already been
-    retained. The same rules apply to generated categories. At parent
-    depth 18 and deeper, every child eligible for pruning is pruned.
-    The builder explicitly exempts special generated rows such as
-    `<direct charges>`, `<own mappings>` and the remainder rows.
-    Exempt children count toward the 160-row limit when encountered.
-    The builder appends direct-attribution and pruned summary rows
-    after traversal.
-- RAM and swap roots can be shown together in a stacked summary. Their
-  process trees share ancestry and PID labels. Their type trees classify
-  different quantities. An exact cross-perspective pivot is unavailable.
+The RAM root restricts location to RAM and exhausts that dimension. The
+combined total includes physical RAM, including its compressed swap
+pool, plus logical swap. The logical swap rows use Swap location
+children to distinguish compressed and on-device backing.
 
-The tools track generated rows separately from observed rows during
-construction. A generated angle-bracket row must carry a role or use an
-allowlisted ordinary label. An observed name such as `<notes>` is an
-ordinary name. The model stores row semantics in `role` and omits the
-construction markers. The allowlisted ordinary labels are
-`<own mappings>`, `<direct charges>`, `<direct attribution>`,
-`<root cgroup>`, `<device N:N>`, `<deleted, still open>`,
-`<block device buffers>`, and `<inode N>`, where `N` denotes a decimal
-number.
+## Census enrichment
 
-## Supporting data
+The census merge replaces the type/file factor of the unmapped disk
+cache and the dentry and inode cache rows in the slab type/file factor.
+The measured census bytes enter both accountings unchanged. Each
+remaining budget is recorded under a `<not identified>` remainder in
+its own accounting. Filesystem-relative directory paths account for
+mount roots. Directory rows subtract their nearest reported descendants
+before consuming their superblock budget. A budget violation rejects the
+affected census part as described below.
 
-`files["dev:inode"]` indexes files whose RAM rows meet the threshold. It
-provides a `path` in the builder's snapshot tree. The merge leaves this
-index as captured, so an indexed path may be absent from the merged
-`ram/files` tree. It also provides cachestat counters in base pages when
-available, mapped charge bytes by cgroup, mapped fair-share bytes by PID
-and open FDs matched by observed path. A file can have cached bytes with no
-mapping or FD evidence. FD paths are weaker identity evidence than the
-VMA device and inode. `processes[pid]` holds the program, comm, parent,
-user and observed cgroup. `groups[path]` holds the cgroup inode and
-original controller observations. `resident_vmas["pid:start_hex"]` holds
-the original numeric smaps observations in bytes and the VMA device,
-inode and file offset for sufficiently large observed resident mappings.
-`diagnostics` holds the physical and
-process measurements before budget fitting, global counters, unit and
-file coverage, and build timings.
+## Field types
 
-## Attribution and uncertainty
+All listed fields are required unless marked optional. JSON null is valid
+only where explicitly listed. Objects reject extra fields except inside
+`diagnostics`. Byte counts and indices are JSON integers. Integer-looking
+floating-point numbers and booleans are invalid for these fields.
 
-- RAM uses MemTotal plus the zone-present gap as the root, with the gap
-  shown under Reserved at boot. Meminfo establishes category budgets.
-  The swap cache estimate subtracts mapped anonymous swap-cache pages
-  observed in the later flags/count arrays to reduce overlap with
-  AnonPages. Slabinfo supplies cache names. The physical flag classifier
-  is reported separately from the reconciled tree. Free combines MemFree (buddy pages on this kernel) with the PCP
-  list count from zoneinfo. Kernel subcategories are estimates from separate
-  counters that may overlap driver allocations. Vmalloc caller rows come
-  from entries with a `pages=` field. The model also retains tmpfs
-  statvfs and driver memory counters alongside the trees.
-- RAM process fair share divides a page by the larger of captured
-  mappings and later kpagecount. The observed denominator floor avoids
-  overcounting under churn. Later zero counts, compound averages, and
-  late PFN reuse limit accuracy. Represented ownership goes to the
-  lowest PID whose observed cgroup matches the later charge, or the
-  lowest mapping PID otherwise. Exclusive uses denominator one.
-  Processes with no matching budget appear in the remainder. RSS is
-  unsplit. Type budgets can cap a process attribution group
-  proportionally and are tracked in diagnostics.
-- Units partition PFN charges across captured cgroup inodes, with
-  separate root and missing-ID rows. Anonymous rows use represented PFNs
-  inside the charged cgroup. Kernel and zswap use inclusive cgroup
-  counters minus immediate children's counters, then fit positive direct
-  charges to the global component totals. Below-zero direct values are
-  reported as timing discrepancies.
-- File trees join observed VMA and crawled identities by encoded device
-  and inode, deduplicate crawl rows, and group Btrfs mounts by mountinfo
-  source, including subvolume device IDs resolved by the containing
-  host mount path on crawl records. For each file/type they use the larger of crawled cache and
-  distinct mapped PFNs, since their overlap is unknown. A distinct PFN
-  can be attributed to only the first eligible observed file identity.
-  Path-level amounts are estimates. Unmapped cache supplies no file
-  identity or exact file-to-unit pivot. Filesystem metadata and missed
-  files both contribute to the path remainder.
-- Swap counts logical bytes. Swap type/offset pairs are deduplicated
-  for the process view and split among captured references. Reserved
-  type 31 PTE markers are excluded. Global
-  Zswapped supplies the compressed/device split. There is no per-slot
-  zswap residency table, and tmpfs eviction counters do not identify
-  live swap entries. The unit split uses local cgroup logical zswap and
-  swap charges subject to the global budgets.
-- Dirty uses the global Dirty + Writeback budget. Physical evidence uses
-  a union of DIRTY and WRITEBACK flags on identified file-cache pages.
-  File evidence uses the larger of mapped dirty PFNs and later cachestat
-  Dirty + Writeback. The latter can include a folio in both states.
-  Measurements across collection times can exceed the budget. The
-  model caps overages proportionally and records raw coverage. Tree
-  labels describe an estimate at capture time, with no age or writer
-  identity.
+| Object | Field | Type |
+|---|---|---|
+| Model | `schema_version` | Integer, exactly 3 |
+| | `captured_at` | String, ISO-8601 timestamp with seconds and a zone |
+| | `provenance` | Array of strings |
+| | `dimensions` | Array containing the six dimension objects |
+| | `blocks` | Array of block objects |
+| | `processes` | Object keyed by canonical positive decimal PID |
+| | `diagnostics` | Optional object with arbitrary JSON contents |
+| Dimension | `id`, `label` | Strings |
+| | `hierarchies` | Array of hierarchy objects, in the order specified above |
+| Hierarchy | `id`, `label`, `key`, `direct_label` | Strings |
+| | `parent` | Array of integers |
+| | `name` | Array of strings |
+| | `role` | Optional array of role strings or null entries |
+| | `count` | Optional object mapping decimal node IDs to positive integers |
+| | `leaf` | Optional array of node IDs, or null |
+| Type hierarchy only | `hints` | Optional object mapping decimal node IDs to arrays of known hierarchy IDs |
+| | `kernel` | Optional object mapping decimal node IDs to strings |
+| Block | `source` | String |
+| | `totals` | Array of two nonnegative integer byte counts |
+| | `factors` | Array of factor objects |
+| Factor | `dimensions` | Nonempty array of dimension ID strings |
+| | `columns` | Array of integer arrays |
+| | `fair`, `represented` | Arrays of nonnegative integer byte counts |
+| Process | `program`, `comm`, `unit` | Strings |
+| | `ppid` | Nonnegative integer, with zero used when unknown |
+| | `uid` | Nonnegative integer or null when unavailable |
+| | `rss_bytes`, `swap_ref_bytes` | Nonnegative integers |
+
+A zero-total block still declares all dimensions and can have zero rows in
+each factor. A factor can only have zero rows when both block totals are
+zero. A row can have zero bytes in one or both accountings. Ignore rows
+with zero bytes in both accountings and skip zero-total blocks for
+grouping, composition and claims. Rows with bytes in just one
+accounting participate in grouping so that the two accountings share
+paths.
+
+Node 0 has a null role. Node ID object keys are canonical decimal
+strings. Producers distinguish captured text, generated names and
+decorated captured text with a disambiguating suffix as three kinds of
+path component. Display names derive from those identities. A generated
+kind carries its role and count and is ineligible for pruning.
+Captured and decorated leaves are eligible where the dimension allows
+pruning. Producers reject distinct identities with equal display names
+under one parent. Loaded trees have only display names. An existing
+node can be explicitly referenced by its unique display path, but a
+new identity cannot reuse a loaded sibling with the same name.
+A loader must preserve exact name identity while decoding text.
+When displaying an invalid UTF-8 byte, use its uppercase `%HH` escape.
+A literal percent in decoded text is displayed as a percent sign.
+
+The snapshot builder preserves every slab cache Type value during
+pruning because census refinement needs the cache's byte budget.
+
+## Location and split termination
+
+The Location hierarchy uses identity column values. The empty root has
+a mandatory `RAM` child, including when its byte total is zero, and an
+optional `Swap` child. These are the only top-level locations and both
+have null roles. `RAM` is terminal. `Swap` may have the terminal children
+`Compressed in RAM`, `On swap device` and `<not attributed>`. The last
+has a remainder role. The other placement nodes have null roles.
+Location column values point to `RAM` or to a Swap placement child.
+
+A direct child exhausts its hierarchy because its constraint is exact.
+A terminal node also exhausts its hierarchy, even if it is a pruned
+bucket covering several column values. There is no direct child under a
+terminal node. A hierarchy also exhausts a constraint whose subtree
+covers at most one column value. When a constraint pins a single underlying
+column value, all hierarchies sharing that dimension are exhausted.
+An alternate hierarchy can still split a terminal bucket that contains
+several column values unless another constraint exhausts it. A common
+group supplied by a different factor takes the direct child if all
+contributing rows are exactly at the constraint. Direct and unresolved
+children are distinct from captured children even if their labels
+match. A duplicate display name under the same parent is an error.
+
+## Wire text and census input profile
+
+Snapshot and census JSON source strings carrying filesystem names
+represent byte strings in the producer's filesystem decoding. On
+read, recover those bytes with UTF-8 and surrogateescape, then decode
+them with UTF-8 and surrogateescape before comparing names, identities
+or path prefixes. This also applies to recorded mount points and roots.
+This source step is distinct from model-wire decoding.
+
+For a mapped file absent from the crawl, compare its raw smaps name
+with the decoded mount point rendered as smaps would print it:
+a newline becomes `\012`, and backslashes stay literal. Match at a
+path-component boundary. File hierarchy names below that mount retain
+the smaps spelling because `\012` there could represent either a
+newline or the literal characters.
+
+JSON input uses UTF-8. Unicode characters may appear literally or as
+JSON escapes, which represent the same characters. The percent codec
+applies after JSON decoding to every string and object key, including
+those in diagnostics.
+
+To encode bytes, decode valid UTF-8 sequences to their Unicode
+characters. Encode a literal percent as `%25` and each byte that cannot
+be decoded as UTF-8 as uppercase `%HH` in the range 0x80–0xFF. Leave
+other characters unchanged. Decode percent escapes only once. Reject
+invalid escapes and any percent-encoded byte sequence that would be
+valid UTF-8, such as `%C3%A9` for `é`. Reject duplicate JSON keys after
+decoding. These failures name the offending JSON path. Literal text
+`%FF` is stored as `%25FF` and remains distinct from byte 0xFF, stored
+as `%FF`.
+
+The census merger accepts builder-shaped models with these sources and
+ordered factors. Type and File must use identity column values.
+
+| Source | Factor A dimensions | Factor B dimensions |
+|---|---|---|
+| Measured | type, location, unit, process, file, state | |
+| Unmapped disk cache | location, unit, process, state | type, file |
+| Slab | location, unit, process, state | type, file |
+| vmalloc | location, unit, process, state, file | type |
+| Logical swap | type, process, file, state | location, unit |
+
+To reverse a reported namespace path, match raw mount-point prefixes
+at component boundaries before checking path syntax. Only the first
+recorded mount for each distinct root supplies a candidate, including
+when that mount is noncanonical. A candidate appends the remaining
+components to the mount's superblock root. Discard a candidate if a
+nearer recorded root would have stopped the upward walk earlier or
+the walk would need more than 4,096 visits to reach the mount root.
+
+A candidate through a noncanonical mount is unplaceable. A path is
+exact when there is one placeable candidate and no unplaceable one.
+Otherwise retain it as unresolved. Provenance names noncanonical mounts.
+Raise an error only if the path matches no recorded mount-point
+prefix. When at least one recorded prefix matches but all candidates
+are eliminated, keep the path unresolved and record it in provenance.
+This includes a later alias with no surviving inverse, a nearer root
+that blocks every matching candidate, and exhaustion of the 4,096-visit
+limit for every candidate. Mounts and ancestry can change during the
+live walk, so a recorded prefix does not guarantee an invertible path.
+Keep repeated exact rankings unplaced and record them in provenance.
+
+Directory rankings are inclusive counts of descendants, excluding the
+ranked directory itself. For every exact directory, subtract its
+nearest exact descendants and put the result on its directory node.
+A negative exclusive count rejects the affected slab cache part.
+Valid exact rows contribute
+`E` bytes independently of where unplaced rankings lie.
+
+Compute the lower bound `LB` on covered bytes by combining the exact
+rankings with each unplaced ranking individually. For one candidate
+path, replace the exact subtree's coverage with the larger of that
+coverage and the ranking, then propagate increases through enclosing
+exact ancestors. Use the smallest union over an unplaced ranking's
+possible locations. A demoted duplicate keeps its known location.
+An unplaceable candidate also keeps its coordinate if the root and
+suffix determine one. Include a location-free alternative if any
+candidate's coordinate is unknown or none survive. A location-free
+alternative proves at least the larger of the ranking's own size and
+`E`. Take the maximum of these bounds and `E`. If `LB` exceeds
+the superblock's measured budget `B`, reject that slab cache part.
+For an accepted part, the `<unresolved directory>` row holds
+`LB − E` and the `<not identified>` row holds `B − LB`.
+
+A disk part is one superblock's metadata and file data, including
+identified inodes, unresolved paths and census remainders across all
+its roots. Failure of any local metadata, root or inode budget rejects
+the whole disk part. A slab part is one cache on one superblock. It
+includes all exact directory rows, the unresolved directory row and
+the census remainder. Dentry and inode-cache parts are independent.
+A count or byte budget failure in one excludes all its rows and leaves
+the other cache and the disk part eligible.
+
+After local checks, compare the sum of all surviving parts for each
+shared snapshot budget to both accountings. The shared budgets are the
+unmapped disk cache block and each individual named slab cache. If
+either accounting is exceeded, reject every part drawing on that
+budget. The result is independent of report order. A rejection emits no
+census rows. Its unused allocation remains in the snapshot-level
+`<not identified>` remainder. Accepted measurements retain their bytes.
+
+Each rejection is listed in `diagnostics.census_rejections` and warned
+on stderr with the part, budget, census sum, excess, units and reason
+`census inconsistent with snapshot`. Shared-budget rejections also
+record the limiting accounting and every exceeded accounting. The
+provenance records the rejection count. Genuine input errors such as
+a path matching no recorded mount point still fail the merge.
+
+A missing object size leaves that cache's directory bytes unplaced and
+is recorded in provenance. Other caches can still be placed. An already
+measured inode aggregate remains usable. Any unused snapshot cache budget
+stays under `<not identified>`.
