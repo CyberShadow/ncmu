@@ -742,6 +742,10 @@ class Census:
             cache, count = inode["cache"], inode["inodes"]
             size = self.slab_before[cache]["objsize"] if cache else None
             inode["attributed_bytes"] = count * size if size is not None else None
+            inode["btrfs_roots"] = {
+                root: dict(inodes=count, attributed_bytes=count * size if size is not None else None)
+                for root, count in inode["btrfs_roots"].items()
+            }
             if cache is None:
                 unmapped[sb["fs"]] += count
             else:
@@ -889,12 +893,11 @@ def print_slabs(report):
         total = dentry["total"] if dentry is not None else Counter()
         dentry_bytes = (total["positive"] + total["negative"]) * dentry_size
         supers.append((dentry_bytes + (inode["attributed_bytes"] or 0), ident, sb["fs"], sb["id"]))
-        inode_size = slabs["slabinfo"][0][inode["cache"]]["objsize"] if inode["cache"] else None
         dentry_roots = dentry["btrfs_roots"] if dentry is not None else {}
         for root in inode["btrfs_roots"].keys() | dentry_roots.keys():
             counts = dentry_roots.get(root, Counter())
             size = (counts["positive"] + counts["negative"]) * dentry_size
-            size += inode["btrfs_roots"][root] * (inode_size or 0)
+            size += inode["btrfs_roots"].get(root, {}).get("attributed_bytes") or 0
             roots.append((size, ident, root))
     for size, ident, fs, name in heapq.nlargest(10, supers):
         print(f"VFS superblock {ident} {fs} {name!r}: {size:,} attributed bytes")

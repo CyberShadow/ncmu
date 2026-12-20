@@ -274,8 +274,11 @@ subvol_root = str(root_rows["/subvol/data"])
 # The mounted subvolume has the tree descendants, the fixture directory,
 # the subvolume root directory and the pre-existing /subvol/data file.
 subvol_counts = btrfs["inode_slab"]["btrfs_roots"]
-assert subvol_counts[subvol_root] >= fixture_descendants + 3, subvol_counts
-assert subvol_counts["5"] >= fixture_descendants + 1, subvol_counts
+assert subvol_counts[subvol_root]["inodes"] >= fixture_descendants + 3, subvol_counts
+assert subvol_counts["5"]["inodes"] >= fixture_descendants + 1, subvol_counts
+for row in subvol_counts.values():
+    size = slabs["slabinfo"][0]["btrfs_inode"]["objsize"]
+    assert row["attributed_bytes"] == (row["inodes"] * size if size is not None else None), row
 subvol_dentries = btrfs["dentries"]["btrfs_roots"][subvol_root]
 assert subvol_dentries["positive"] >= fixture_descendants + 3, subvol_dentries
 assert subvol_dentries["negative"] >= fixture_misses, subvol_dentries
