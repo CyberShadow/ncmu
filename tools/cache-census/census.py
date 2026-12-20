@@ -599,8 +599,11 @@ def print_xarray(report):
     for sb in ranked[:10]:
         if sb["xarray"]["nodes"]:
             print(f"XArray {sb['fs']} {sb['id']!r}: {sb['xarray']['nodes']:,} mapping nodes")
-            for root, nodes in sb["xarray"]["btrfs_roots"].most_common(10):
-                print(f"  root {root}: {nodes:,} nodes")
+    roots = ((nodes, sb["superblock"], root)
+             for sb in report["superblocks"]
+             for root, nodes in sb["xarray"]["btrfs_roots"].items())
+    for nodes, sb, root in heapq.nlargest(10, roots):
+        print(f"XArray superblock {sb} Btrfs root {root}: {nodes:,} nodes")
     for sb in ranked:
         for label, tree in sb["xarray"]["other_trees"].items():
             print(f"XArray {sb['id']!r} {label} ({tree['member']}): {tree['counts']}")
