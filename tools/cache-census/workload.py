@@ -30,6 +30,33 @@ def expected_nodes(indices, chunk_size):
     return nodes
 
 
+fixture_dirs = 8
+fixture_files = 32
+fixture_misses = 13
+fixture_descendants = fixture_dirs * (1 + fixture_files)
+fixtures = {"/ext4/dir-cache": "ext4_inode_cache",
+            "/btrfs/dir-cache": "btrfs_inode",
+            "/subvol/dir-cache": "btrfs_inode"}
+
+
+def populate_directory(path):
+    os.mkdir(path)
+    for index in range(fixture_dirs):
+        child = f"{path}/dir-{index}"
+        os.mkdir(child)
+        os.stat(child)
+        for file in range(fixture_files):
+            name = f"{child}/file-{file}"
+            open(name, "xb").close()
+            os.stat(name)
+    for index in range(fixture_misses):
+        try:
+            os.stat(f"{path}/absent-{index}")
+        except FileNotFoundError:
+            continue
+        raise AssertionError(f"fixture lookup unexpectedly succeeded: {path}/absent-{index}")
+
+
 def churn():
     for index in range(100_000):
         path = f"/ext4/churn-{index % 4096}"
@@ -50,14 +77,46 @@ def churn():
 def sample(name, *options):
     path = f"/tmp/{name}.json"
     command = ["ionice", "-c", "3", python, "-IB", census, *options, path]
-    subprocess.run(command, check=True, timeout=180)
+    summary = subprocess.run(command, check=True, timeout=180,
+                             stdout=subprocess.PIPE, text=True).stdout
+    print(summary, end="")
     with open(path) as stream:
         report = json.load(stream)
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     if name == "baseline":
         retry = subprocess.run(command, capture_output=True, timeout=10)
         assert retry.returncode and b"output already exists" in retry.stderr, retry.stderr
-    return report
+    return report, summary
+
+
+def check_dentries(report):
+    dentries = report["dentries"]
+    counts = dentries["counts"]
+    assert 0 < counts["positive"] + counts["negative"] <= dentries["inspected"] <= dentries["budget"], dentries
+    assert dentries["seconds"] > 0 and dentries["dentries_per_second"] > 0, dentries
+
+    for sb in report["superblocks"]:
+        row = sb["dentries"]
+        for key in ("positive", "negative", "inodes"):
+            assert row["disconnected"][key] >= 0, row
+            assert row["total"][key] == row["connected"][key] + row["disconnected"][key], row
+        assert row["lru_items"] is None or row["lru_items"] >= 0, row
+    for key in ("positive", "negative", "inodes"):
+        assert counts[key] == sum(sb["dentries"]["total"][key] for sb in report["superblocks"]), counts
+    return counts["positive"] + counts["negative"]
+
+
+def check_directories(report, supers, sizes):
+    for path, cache in fixtures.items():
+        [row] = [row for row in report["dentries"]["top_dirs"] if row["path"] == path]
+        assert row["path_status"] == "resolved", row
+        assert supers[row["superblock"]]["inode_slab"]["cache"] == cache, row
+        assert row["positive"] == row["inodes"] == fixture_descendants, row
+        assert row["negative"] == fixture_misses, row
+        assert row["attributed_bytes"] == (
+            (fixture_descendants + fixture_misses) * sizes["dentry"]
+            + fixture_descendants * sizes[cache]
+        ), row
 
 
 if os.environ.get("CHURN"):
@@ -88,6 +147,8 @@ ctypes.memmove(sysv_ptr, payload, len(payload))
 for index in range(4096):
     with open(f"/btrfs/meta-{index}", "wb") as stream:
         stream.write(b"inlined")
+for path in fixtures:
+    populate_directory(path)
 os.sync()
 
 # The VM mounts /dev/shm with huge=never so each write installs base pages.
@@ -110,11 +171,19 @@ with open(shadow_path, "w+b", buffering=0) as stream:
             assert mapping[index] == payload[index]
         mapping.madvise(MADV_PAGEOUT)
 
-without_xarray = sample("without-xarray")
-assert "xarray" not in without_xarray
+flags_off, _ = sample("without-xarray")
+xarray_only, _ = sample("xarray-only", "--xarray")
+for report in (flags_off, xarray_only):
+    assert "dentries" not in report
+    assert all("dentries" not in sb for sb in report["superblocks"])
+    assert report["slabs"]["coverage"]["dentry"]["attributed_objs"] is None
+    assert report["slabs"]["coverage"]["ext4_inode_cache"]["attributed_objs"] >= fixture_descendants
+assert "xarray" not in flags_off
+assert flags_off["slabs"]["coverage"]["radix_tree_node"]["attributed_objs"] is None
+assert xarray_only["xarray"]["nodes"] > 0
 with open("/proc/slabinfo") as stream:
     slab_names = {line.split()[0] for line in stream.readlines()[2:]}
-baseline = sample("baseline", "--xarray")
+baseline, summary = sample("baseline", "--xarray", "--dentries")
 expected_pages = len(payload) // page_size
 supers = {sb["superblock"]: sb for sb in baseline["superblocks"]}
 rows = baseline["top_inodes"]
@@ -185,17 +254,41 @@ assert roots["entries"] > 0, fs_roots
 assert 0 < xa["nodes"] <= xa["nodes_inspected"] <= xa["node_budget"], xa
 assert xa["seconds"] > 0 and xa["nodes_per_second"] > 0, xa
 
-for cache, attributed in (("radix_tree_node", xa["nodes"]),
-                          ("btrfs_extent_buffer", buffers["entries"])):
-    coverage = xa["slab_coverage"][cache]
+dentry_total = check_dentries(baseline)
+slabs = baseline["slabs"]
+sizes = {name: slab["objsize"] or 0 for name, slab in slabs["slabinfo"][0].items()}
+check_directories(baseline, supers, sizes)
+
+subvol_root = str(root_rows["/subvol/data"])
+# The mounted subvolume has the tree descendants, the fixture directory,
+# the subvolume root directory and the pre-existing /subvol/data file.
+subvol_counts = btrfs["inode_slab"]["btrfs_roots"]
+assert subvol_counts[subvol_root] >= fixture_descendants + 3, subvol_counts
+assert subvol_counts["5"] >= fixture_descendants + 1, subvol_counts
+subvol_dentries = btrfs["dentries"]["btrfs_roots"][subvol_root]
+assert subvol_dentries["positive"] >= fixture_descendants + 3, subvol_dentries
+assert subvol_dentries["negative"] >= fixture_misses, subvol_dentries
+assert subvol_dentries["inodes"] >= fixture_descendants + 3, subvol_dentries
+
+assert xa["extent_buffers"] == buffers["entries"], xa
+inode_caches = ("ext4_inode_cache", "btrfs_inode", "shmem_inode_cache")
+expected_objects = {"radix_tree_node": xa["nodes"],
+                    "btrfs_extent_buffer": buffers["entries"],
+                    "dentry": dentry_total}
+for cache in inode_caches:
+    expected_objects[cache] = sum(sb["inode_slab"]["inodes"] for sb in supers.values()
+                                  if sb["inode_slab"]["cache"] == cache)
+
+for cache, attributed in expected_objects.items():
+    assert attributed > 0, (cache, attributed)
+    coverage = slabs["coverage"][cache]
     assert coverage["attributed_objs"] == attributed, coverage
-    for phase, snapshot in zip(("start", "end"), xa["slabinfo"], strict=True):
+    for phase, snapshot in zip(("start", "end"), slabs["slabinfo"], strict=True):
         slab = snapshot[cache]
         active, size = slab["active_objs"], slab["objsize"]
-        if cache == "btrfs_extent_buffer" and cache not in slab_names:
+        if cache not in slab_names:
             assert slab == dict(active_objs=None, objsize=None, status="missing_or_merged"), slab
             assert coverage[phase] is None, coverage
-            print(f"{cache} {phase}: missing or merged in /proc/slabinfo")
             continue
         assert type(active) is int and active > 0, (cache, phase, slab)
         assert type(size) is int and size > 0, (cache, phase, slab)
@@ -205,10 +298,43 @@ for cache, attributed in (("radix_tree_node", xa["nodes"]),
             "unexplained_bytes": (active - attributed) * size,
             "fraction": attributed / active,
         }, coverage
+        if cache == "dentry" or cache in inode_caches:
+            # Slab counters are sampled separately from the live VFS walk.
+            assert attributed <= active + 32, (cache, phase, slab, coverage)
+        if cache in ("dentry", "ext4_inode_cache", "btrfs_inode"):
+            assert coverage[phase]["fraction"] >= 0.5, (cache, phase, coverage)
 # Allow a few extent buffers to move into or out of the slab between snapshots.
 if "btrfs_extent_buffer" in slab_names:
-    active_buffers = max(s["btrfs_extent_buffer"]["active_objs"] for s in xa["slabinfo"])
+    active_buffers = max(s["btrfs_extent_buffer"]["active_objs"] for s in slabs["slabinfo"])
     assert buffers["entries"] <= active_buffers + 16, buffers
+
+# Check the printed bytes and fractions against the JSON for every slab row.
+summary_lines = summary.splitlines()
+summary_rows = {}
+for line in summary_lines:
+    fields = line.split()
+    if fields and fields[0] in slabs["coverage"]:
+        summary_rows[fields[0]] = fields[1:]
+assert summary_rows.keys() == slabs["coverage"].keys(), summary_rows
+for cache, coverage in slabs["coverage"].items():
+    expected = [f'{coverage["attributed_objs"]:,}']
+    for phase in ("start", "end"):
+        row = coverage[phase]
+        if row is None:
+            expected.extend(("-", "-"))
+        else:
+            fraction = row["fraction"]
+            expected.extend((f'{row["attributed_bytes"]:,}',
+                             f"{fraction:.2%}" if fraction is not None else "-"))
+    assert summary_rows[cache] == expected, (cache, summary_rows[cache], expected)
+
+assert any(line.startswith("VFS superblock ") and " Btrfs root " not in line
+           and line.endswith(" attributed bytes") for line in summary_lines), summary
+assert f" Btrfs root {subvol_root}:" in summary, summary
+assert any(line.startswith("Directory ") and "negative dentries" in line
+           for line in summary_lines), summary
+assert any(line.startswith("XArray superblock ") and " inode " in line
+           and " nodes," in line for line in summary_lines), summary
 
 with subprocess.Popen([python, "-IB", __file__, *sys.argv[1:]],
                       env={**os.environ, "CHURN": "1"}) as worker:
@@ -219,8 +345,9 @@ with subprocess.Popen([python, "-IB", __file__, *sys.argv[1:]],
             time.sleep(0.05)
         else:
             raise RuntimeError("churn workload did not start")
-        changed = sample("churn", "--xarray")
+        changed, _ = sample("churn", "--xarray", "--dentries")
         assert worker.poll() is None
+        check_dentries(changed)
         assert changed["inodes_visited"] > baseline["inodes_visited"]
         churn_xa = changed["xarray"]
         assert 0 < churn_xa["nodes"] <= churn_xa["nodes_inspected"], churn_xa
@@ -229,15 +356,20 @@ with subprocess.Popen([python, "-IB", __file__, *sys.argv[1:]],
 
 with open("/tmp/metrics.json", "x") as stream:
     keys = ("kernel", "coverage", "scan_seconds", "inodes_visited",
-            "inode_rows_skipped", "inodes_per_second", "gaps")
+            "inode_rows_skipped", "inodes_per_second", "peak_rss_kib", "gaps", "slabs")
     metrics = {}
-    for name, result in (("without-xarray", without_xarray), ("baseline", baseline),
+    for name, result in (("without-xarray", flags_off), ("xarray-only", xarray_only),
+                         ("baseline", baseline),
                          ("churn", changed)):
         row = {key: result[key] for key in keys}
         row["report"] = f"{name}.json"
         if "xarray" in result:
             row["xarray"] = {key: result["xarray"][key] for key in
                              ("nodes", "nodes_inspected", "seconds", "nodes_per_second",
-                              "slabinfo", "slab_coverage")}
+                              "extent_buffers")}
+        if "dentries" in result:
+            row["dentries"] = {key: result["dentries"][key] for key in
+                               ("counts", "inspected", "budget", "seconds", "dentries_per_second",
+                                "child_list", "alternate_roots", "lru_count")}
         metrics[name] = row
     json.dump(metrics, stream)

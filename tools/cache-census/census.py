@@ -6,15 +6,55 @@ import heapq
 import json
 import os
 import re
+import resource
+import stat
 import sys
 import time
 
-from drgn import FaultError, Object, Program, container_of
+from drgn import FaultError, Object, Program, TypeKind, container_of
 from drgn.helpers.linux.kallsyms import load_vmlinux_kallsyms
 
 
-SLAB_CACHES = ("radix_tree_node", "btrfs_inode", "inode_cache", "dentry",
-               "btrfs_extent_buffer")
+INODE_CACHES = {
+    "9p": "v9fs_inode_cache",
+    "aio": "aio_inode_cache",
+    "bdev": "bdev_cache",
+    "bpf": "bpf_fs_inode_cache",
+    "btrfs": "btrfs_inode",
+    "cifs": "cifs_inode_cache",
+    "dax": "dax_cache",
+    "debugfs": "debugfs_inode_cache",
+    "erofs": "erofs_inode",
+    "exfat": "exfat_inode_cache",
+    "ext2": "ext2_inode_cache",
+    "ext4": "ext4_inode_cache",
+    "f2fs": "f2fs_inode_cache",
+    "fuse": "fuse_inode",
+    "fuseblk": "fuse_inode",
+    "guest_memfd": "kvm_gmem_inode_cache",
+    "hugetlbfs": "hugetlbfs_inode_cache",
+    "iso9660": "isofs_inode_cache",
+    "mqueue": "mqueue_inode_cache",
+    "msdos": "fat_inode_cache",
+    "nfs": "nfs_inode_cache",
+    "nfs4": "nfs_inode_cache",
+    "overlay": "ovl_inode",
+    "proc": "proc_inode_cache",
+    "shmem": "shmem_inode_cache",
+    "smb3": "cifs_inode_cache",
+    "sockfs": "sock_inode_cache",
+    "squashfs": "squashfs_inode_cache",
+    "tmpfs": "shmem_inode_cache",
+    "tracefs": "tracefs_inode_cache",
+    "vfat": "fat_inode_cache",
+    "virtiofs": "fuse_inode",
+    "xfs": "xfs_inode",
+}
+SLAB_CACHES = set(INODE_CACHES.values()) | {
+    "inode_cache", "dentry", "radix_tree_node", "btrfs_extent_buffer",
+}
+DCACHE_DISCONNECTED = 1 << 5
+PATH_DEPTH = 4096
 XA_ZERO_ENTRY = (257 << 2) | 2
 
 
@@ -47,10 +87,10 @@ def meminfo():
 
 def slabinfo():
     caches = {name: dict(active_objs=None, objsize=None, status="missing_or_merged")
-              for name in SLAB_CACHES}
+              for name in sorted(SLAB_CACHES)}
     for line in read_proc("slabinfo").splitlines()[2:]:
         name, active, _, size, *_ = line.split()
-        if name in SLAB_CACHES or name.endswith("_inode_cache"):
+        if name in SLAB_CACHES:
             caches[name] = dict(active_objs=int(active), objsize=int(size))
     return caches
 
@@ -61,7 +101,7 @@ def slab_coverage(snapshots, attributed):
         rows = []
         for snapshot in snapshots:
             cache = snapshot[name]
-            if cache["active_objs"] is None:
+            if count is None or cache["active_objs"] is None:
                 rows.append(None)
                 continue
             active, size = cache["active_objs"], cache["objsize"]
@@ -91,16 +131,22 @@ def mountinfo():
 
 
 class Census:
-    def __init__(self, xa_budget=None):
+    def __init__(self, xa_budget, dentry_budget, top_dirs):
         self.gaps = Counter()
         self.visited = 0
         self.skipped = 0
         self.started = self.progress = time.monotonic()
         self.page_size = os.sysconf("SC_PAGE_SIZE")
         self.before = meminfo()
+        self.slab_before = slabinfo()
         self.xa_budget = xa_budget
+        self.dentry_budget = dentry_budget
+        self.dentry_remaining = dentry_budget
+        self.dentry_seconds = 0.0
+        self.dentry_progress = self.started
+        self.top_dirs = top_dirs
+        self.dir_best = []
         if xa_budget is not None:
-            self.slab_before = slabinfo()
             self.xa_remaining = xa_budget
             self.xa_seconds = 0.0
             self.xa_best = []
@@ -128,6 +174,18 @@ class Census:
         self.intrusive_mounts = self.prog.type("struct mount").has_member("mnt_instance")
         dentry = self.prog.type("struct dentry")
         self.d_alias_member = "d_alias" if dentry.has_member("d_alias") else "d_u.d_alias"
+        if dentry_budget is not None:
+            self.child_list = "d_children" if dentry.has_member("d_children") else "d_subdirs"
+            super_type = self.prog.type("struct super_block")
+            self.roots_bl = super_type.member("s_roots").type.tag == "hlist_bl_head"
+            lru_node = self.prog.type("struct list_lru_node")
+            self.lru_atomic = lru_node.member("nr_items").type.kind == TypeKind.TYPEDEF
+            try:
+                self.lru_nodes = value(self.global_("nr_node_ids", "unsigned int"))
+            except LookupError:
+                # Non-NUMA builds use a constant one instead of the symbol.
+                self.lru_nodes = 1
+            require(0 < self.lru_nodes <= 65536)
         self.btrfs_loaded = False
         self.shm = value(self.global_("shm_mnt", "struct vfsmount *").mnt_sb)
         self.bdev = value(self.global_("blockdev_superblock", "struct super_block *"))
@@ -240,34 +298,38 @@ class Census:
             require(value(node.pprev) == previous)
             alias = container_of(node, "struct dentry", self.d_alias_member)
             require(value(alias.d_inode) == value(inode))
-            dentry = alias
-            parts = []
-            seen = set()
-            for _ in range(4096):
-                key = value(dentry)
-                require(key not in seen and value(dentry.d_sb) == sb)
-                seen.add(key)
-                if key in roots:
-                    require(value(alias.d_inode) == value(inode))
-                    path = "/".join([roots[key].rstrip("/"), *reversed(parts)])
-                    return "resolved", path or "/"
-                parent = dentry.d_parent.read_()
-                if value(parent) == key or not value(dentry.d_hash.pprev):
-                    break
-                name = dentry.d_name.read_()
-                length = value(name.len)
-                require(0 < length <= 4096)
-                raw = self.prog.read(value(name.name), length)
-                require(b"/" not in raw and b"\0" not in raw)
-                require(value(dentry.d_parent) == value(parent)
-                        and value(dentry.d_name.name) == value(name.name))
-                parts.append(os.fsdecode(raw))
-                dentry = parent
-            else:
-                self.gap("path_depth", "limit")
+            path = self.dentry_path(alias, sb, roots)
+            if path is not None:
+                require(value(alias.d_inode) == value(inode))
+                return "resolved", path
             previous, node = address(node.next), node.next.read_()
         self.gap("aliases", "limit")
         return "alias_limit", None
+
+    def dentry_path(self, dentry, sb, roots):
+        parts = []
+        seen = set()
+        for _ in range(PATH_DEPTH):
+            key = value(dentry)
+            require(key and key not in seen and value(dentry.d_sb) == sb)
+            seen.add(key)
+            if key in roots:
+                path = "/".join([roots[key].rstrip("/"), *reversed(parts)])
+                return path or "/"
+            parent = dentry.d_parent.read_()
+            if value(parent) == key or not value(dentry.d_hash.pprev):
+                return None
+            name = dentry.d_name.read_()
+            length = value(name.len)
+            require(0 < length <= 4096)
+            raw = self.prog.read(value(name.name), length)
+            require(b"/" not in raw and b"\0" not in raw)
+            require(value(dentry.d_parent) == value(parent)
+                    and value(dentry.d_name.name) == value(name.name))
+            parts.append(os.fsdecode(raw))
+            dentry = parent
+        self.gap("path_depth", "limit")
+        return None
 
     def shmem_origin(self, inode):
         """Classify by the kernel's pseudo-dentry label, when present."""
@@ -369,27 +431,39 @@ class Census:
             self.gap("swap_cache", "fault" if isinstance(exc, FaultError) else "changed")
         return dict(status="available", address_spaces=scanned, **total)
 
+    def btrfs_root_id(self, inode):
+        btrfs = container_of(inode, "struct btrfs_inode", "vfs_inode")
+        root = btrfs.root.read_()
+        require(value(root))
+        ident = value(root.root_key.objectid)
+        require(value(btrfs.root) == value(root))
+        return ident
+
+    def inode_cache(self, sb, fs):
+        allocator = value(sb.s_op.alloc_inode)
+        if not allocator:
+            return "inode_cache"
+        if fs in ("devtmpfs", "rootfs") and allocator == self.symbol("shmem_alloc_inode"):
+            return "shmem_inode_cache"
+        return INODE_CACHES.get(fs)
+
     def read_inode(self, inode, sb, tree, kind):
         require(value(inode.i_sb) == sb)
         mapping = inode.i_data
         pages = value(mapping.nrpages)
         require(pages <= self.max_pages)
-        if not pages and self.xa_budget is None:
-            return None
         ino, generation = value(inode.i_ino), value(inode.i_generation)
         xa = None
         if self.xa_budget is not None and self.xa_remaining:
             limit = min(1_000_000, 4096 + pages * self.xa_levels)
             xa = self.walk_xarray(mapping.i_pages, limit, "inode_xarray", nodes_only=True)
-        if not pages and xa is None:
-            return None
-        require(value(mapping.host) == value(inode))
+        if pages or xa is not None:
+            require(value(mapping.host) == value(inode))
         root = None
         if tree and value(inode) == tree:
             kind = "btrfs_metadata"
         elif tree is not None:
-            btrfs = container_of(inode, "struct btrfs_inode", "vfs_inode")
-            root = value(btrfs.root.root_key.objectid)
+            root = self.btrfs_root_id(inode)
         require(value(inode.i_ino) == ino and value(inode.i_generation) == generation
                 and value(inode.i_sb) == sb)
         row = dict(inode=ino, generation=generation, btrfs_root=root, pages=pages, kind=kind)
@@ -436,6 +510,8 @@ class Census:
                       kind=kind, inodes_visited=0, inodes_skipped=0, pages=0,
                       btrfs_tree_pages=tree_pages, btrfs_tree_pages_in_list=0,
                       btrfs_roots=Counter(), internal_shmem_pages=Counter())
+        cache = self.inode_cache(sb, fs)
+        report["inode_slab"] = dict(cache=cache, inodes=0, btrfs_roots=Counter())
         if self.xa_budget is not None:
             report["xarray"] = dict(nodes=0, values=0, btrfs_roots=Counter(),
                                     kinds=Counter(), other_trees=other_trees)
@@ -451,19 +527,21 @@ class Census:
                 self.skipped += 1
                 report["inodes_skipped"] += 1
                 continue
-            if result is not None:
-                row, xa = result
-                row["superblock"] = report["superblock"]
-                if xa is not None:
-                    counts = report["xarray"]
-                    counts["nodes"] += xa["nodes"]
-                    counts["values"] += xa["values"]
-                    counts["kinds"][row["kind"]] += xa["nodes"]
-                    if row["btrfs_root"] is not None:
-                        counts["btrfs_roots"][row["btrfs_root"]] += xa["nodes"]
-                    self.keep_top(self.xa_best, top_xa, xa["nodes"], inode, key, roots,
-                                  dict(row, **xa))
-            if result is not None and row["pages"]:
+            row, xa = result
+            row["superblock"] = report["superblock"]
+            report["inode_slab"]["inodes"] += 1
+            if row["btrfs_root"] is not None:
+                report["inode_slab"]["btrfs_roots"][row["btrfs_root"]] += 1
+            if xa is not None:
+                counts = report["xarray"]
+                counts["nodes"] += xa["nodes"]
+                counts["values"] += xa["values"]
+                counts["kinds"][row["kind"]] += xa["nodes"]
+                if row["btrfs_root"] is not None:
+                    counts["btrfs_roots"][row["btrfs_root"]] += xa["nodes"]
+                self.keep_top(self.xa_best, top_xa, xa["nodes"], inode, key, roots,
+                              dict(row, **xa))
+            if row["pages"]:
                 report["pages"] += row["pages"]
                 if row["kind"] == "btrfs_metadata":
                     report["btrfs_tree_pages_in_list"] += row["pages"]
@@ -480,7 +558,205 @@ class Census:
                 print(f"{self.visited:,} inodes visited in {now - self.started:.1f}s{nodes}",
                       file=sys.stderr, flush=True)
                 self.progress = now
+        if self.dentry_budget is not None:
+            self.visit_dentries(sb, roots, report)
         return report
+
+    def hlist(self, head, member, where, *, bitlock=False):
+        try:
+            previous = address(head.first)
+            node = head.first.read_()
+            if bitlock:
+                node = Object(self.prog, node.type_, value=value(node) & ~1)
+            while value(node) and self.dentry_remaining:
+                self.dentry_remaining -= 1
+                require(value(node.pprev) == previous)
+                following = node.next.read_()
+                yield container_of(node, "struct dentry", member)
+                previous, node = address(node.next), following
+        except (FaultError, Changed) as exc:
+            self.gap(where, "fault" if isinstance(exc, FaultError) else "changed")
+
+    def dentry_children(self, parent):
+        if not self.dentry_remaining:
+            return
+        if self.child_list == "d_children":
+            yield from self.hlist(parent.d_children, "d_sib", "dentry_children")
+        else:
+            for node in self.list(parent.d_subdirs, self.dentry_remaining + 1, "dentry_children"):
+                self.dentry_remaining -= 1
+                yield container_of(node, "struct dentry", "d_child")
+                if not self.dentry_remaining:
+                    return
+
+    def dentry_lru(self, sb):
+        try:
+            node = sb.s_dentry_lru.node.read_()
+            if not value(node):
+                return None
+            # The per-node total already includes all memcg lists.
+            count = 0
+            for index in range(self.lru_nodes):
+                items = node[index].nr_items
+                count += value(items.counter if self.lru_atomic else items)
+            require(count >= 0 and value(sb.s_dentry_lru.node) == value(node))
+            return count
+        except (FaultError, Changed) as exc:
+            self.gap("dentry_lru", "fault" if isinstance(exc, FaultError) else "changed")
+            return None
+
+    def dentry_counts(self, dentry, sb, parent, btrfs, inherited_root):
+        require(value(dentry.d_sb) == sb and value(dentry.d_parent) == parent)
+        inode = dentry.d_inode.read_()
+        root = inherited_root
+        directory = first_alias = False
+        if value(inode):
+            require(value(inode.i_sb) == sb)
+            directory = stat.S_ISDIR(value(inode.i_mode))
+            alias = dentry.d_alias if self.d_alias_member == "d_alias" else dentry.d_u.d_alias
+            first_alias = value(inode.i_dentry.first) == address(alias)
+            if btrfs:
+                root = self.btrfs_root_id(inode)
+            require(value(inode.i_sb) == sb)
+        require(value(dentry.d_inode) == value(inode) and value(dentry.d_parent) == parent
+                and value(dentry.d_sb) == sb)
+        positive = int(bool(value(inode)))
+        return (positive, 1 - positive, int(first_alias)), root, directory, value(inode)
+
+    def walk_dentry_tree(self, root, sb, roots, report, counts, sizes):
+        # Frames retain the child iterator and aggregate for the current ancestry.
+        # Each directory's row represents descendants, excluding the directory itself.
+        stack = []
+        siblings = iter((root,))
+        parent = value(root)
+        inherited_root = None
+        subtotal = [0, 0, 0]
+        while True:
+            dentry = next(siblings, None)
+            if dentry is None:
+                if not stack:
+                    return
+                dentry, inode, sequence, own, siblings, parent, inherited_root, outer = stack.pop()
+                positive, negative, inodes = subtotal
+                byte_count = (positive + negative) * sizes[0] + inodes * sizes[1]
+                rank = (byte_count, sequence)
+                if byte_count and roots and (
+                    len(self.dir_best) < self.top_dirs or rank > self.dir_best[0][:2]
+                ):
+                    row = dict(superblock=report["superblock"], positive=positive,
+                               negative=negative, inodes=inodes, attributed_bytes=byte_count)
+                    heapq.heappush(self.dir_best, (*rank, dentry, inode, sb, roots, row))
+                    if len(self.dir_best) > self.top_dirs:
+                        heapq.heappop(self.dir_best)
+                for index in range(3):
+                    outer[index] += subtotal[index] + own[index]
+                subtotal = outer
+                continue
+            sequence = self.dentry_budget - self.dentry_remaining
+            now = time.monotonic()
+            if now - self.dentry_progress >= 5:
+                print(f"{sequence:,} dentries inspected", file=sys.stderr, flush=True)
+                self.dentry_progress = now
+            try:
+                own, root_id, directory, inode = self.dentry_counts(
+                    dentry, sb, parent, report["fs"] == "btrfs", inherited_root)
+            except (FaultError, Changed) as exc:
+                self.gap("dentry", "fault" if isinstance(exc, FaultError) else "changed")
+                # The remaining sibling links may refer to a different parent.
+                siblings = iter(())
+                continue
+            root_counts = (report["dentries"]["btrfs_roots"].setdefault(root_id, Counter())
+                           if root_id is not None else None)
+            for index, key in enumerate(("positive", "negative", "inodes")):
+                counts[key] += own[index]
+                if root_counts is not None:
+                    root_counts[key] += own[index]
+            if directory and len(stack) < PATH_DEPTH:
+                stack.append((dentry, inode, sequence, own, siblings, parent, inherited_root, subtotal))
+                siblings = self.dentry_children(dentry)
+                parent, inherited_root, subtotal = value(dentry), root_id, [0, 0, 0]
+            else:
+                if directory:
+                    self.gap("dentry_depth", "limit")
+                for index in range(3):
+                    subtotal[index] += own[index]
+
+    def visit_dentries(self, sb, roots, report):
+        started = time.monotonic()
+        result = dict(connected=Counter(positive=0, negative=0, inodes=0),
+                      disconnected=Counter(positive=0, negative=0, inodes=0),
+                      btrfs_roots={}, lru_items=self.dentry_lru(sb))
+        report["dentries"] = result
+        cache = report["inode_slab"]["cache"]
+        inode_size = self.slab_before[cache]["objsize"] if cache else None
+        sizes = (self.slab_before["dentry"]["objsize"] or 0, inode_size or 0)
+        key = value(sb)
+        try:
+            root = sb.s_root.read_()
+            if value(root) and self.dentry_remaining:
+                self.dentry_remaining -= 1
+                bucket = ("disconnected" if value(root.d_flags) & DCACHE_DISCONNECTED
+                          else "connected")
+                self.walk_dentry_tree(root, key, roots, report, result[bucket], sizes)
+            member = "d_hash" if self.roots_bl else "d_sib"
+            for alternate in self.hlist(sb.s_roots, member, "dentry_roots", bitlock=self.roots_bl):
+                require(value(root) != value(alternate))
+                self.walk_dentry_tree(alternate, key, roots, report, result["disconnected"], sizes)
+        except (FaultError, Changed) as exc:
+            self.gap("dentry_roots", "fault" if isinstance(exc, FaultError) else "changed")
+        self.dentry_seconds += time.monotonic() - started
+
+    def dentry_report(self):
+        started = time.monotonic()
+        top = []
+        for _, _, dentry, inode, sb, roots, row in sorted(self.dir_best, reverse=True):
+            try:
+                require(value(dentry.d_inode) == inode and value(dentry.d_sb) == sb)
+                path = self.dentry_path(dentry, sb, roots)
+                require(value(dentry.d_inode) == inode and value(dentry.d_sb) == sb)
+                status = "resolved" if path is not None else "no_connected_path"
+            except (FaultError, Changed) as exc:
+                status, path = ("fault" if isinstance(exc, FaultError) else "changed"), None
+                self.gap("directory_path", status)
+            top.append(dict(row, path=path, path_status=status))
+        counts = Counter(positive=0, negative=0, inodes=0)
+        for sb in self.supers:
+            for key in ("connected", "disconnected"):
+                counts.update(sb["dentries"][key])
+        inspected = self.dentry_budget - self.dentry_remaining
+        if not self.dentry_remaining:
+            self.gap("dentry", "global_budget_exhausted")
+        seconds = self.dentry_seconds + time.monotonic() - started
+        return dict(counts=counts, inspected=inspected, budget=self.dentry_budget,
+                    seconds=seconds, dentries_per_second=inspected / seconds, top_dirs=top,
+                    child_list=self.child_list,
+                    alternate_roots="hlist_bl" if self.roots_bl else "hlist",
+                    lru_count="atomic_long_t" if self.lru_atomic else "long")
+
+    def slabs_report(self, xarray, dentries):
+        after = slabinfo()
+        attributed = Counter({cache: 0 for cache in self.slab_before})
+        unmapped = Counter()
+        for sb in self.supers:
+            inode = sb["inode_slab"]
+            cache, count = inode["cache"], inode["inodes"]
+            size = self.slab_before[cache]["objsize"] if cache else None
+            inode["attributed_bytes"] = count * size if size is not None else None
+            if cache is None:
+                unmapped[sb["fs"]] += count
+            else:
+                attributed[cache] += count
+            if dentries is not None:
+                row = sb["dentries"]
+                row["total"] = {key: row["connected"][key] + row["disconnected"][key]
+                                for key in ("positive", "negative", "inodes")}
+        attributed["radix_tree_node"] = xarray["nodes"] if xarray is not None else None
+        attributed["btrfs_extent_buffer"] = xarray["extent_buffers"] if xarray is not None else None
+        attributed["dentry"] = (dentries["counts"]["positive"] + dentries["counts"]["negative"]
+                                if dentries is not None else None)
+        snapshots = [self.slab_before, after]
+        return dict(slabinfo=snapshots, coverage=slab_coverage(snapshots, attributed),
+                    unmapped_inode_fs=unmapped)
 
     def keep_top(self, best, top, count, inode, sb, roots, row):
         item = (count, self.visited, inode, sb, roots, row)
@@ -523,7 +799,6 @@ class Census:
                     if label == "extent_buffers":
                         buffers += counts["entries"]
         nodes = sum(kinds.values()) + other_nodes
-        snapshots = [self.slab_before, slabinfo()]
         seconds = walk_seconds + time.monotonic() - started
         inspected = self.xa_budget - self.xa_remaining
         if not self.xa_remaining:
@@ -531,9 +806,7 @@ class Census:
         return dict(nodes=nodes, nodes_inspected=inspected, node_budget=self.xa_budget,
                     chunk_size=self.xa_slots, kinds=kinds, swap_cache=swap, top_inodes=top,
                     seconds=seconds, nodes_per_second=inspected / seconds,
-                    slabinfo=snapshots,
-                    slab_coverage=slab_coverage(snapshots, {"radix_tree_node": nodes,
-                                                           "btrfs_extent_buffer": buffers}))
+                    extent_buffers=buffers)
 
     def run(self, top, top_xa):
         self.supers = []
@@ -548,6 +821,8 @@ class Census:
                 self.gap("superblock", "fault" if isinstance(exc, FaultError) else "changed")
         top_rows = self.resolve_top(best)
         xarray = self.xarray_report() if self.xa_budget is not None else None
+        dentries = self.dentry_report() if self.dentry_budget is not None else None
+        slabs = self.slabs_report(xarray, dentries)
         after = meminfo()
         elapsed = time.monotonic() - self.started
         census = Counter()
@@ -576,25 +851,67 @@ class Census:
                     class_bytes=census, inode_bytes=sum(census.values()),
                     top_path_bytes=sum(named.values()), scan_seconds=elapsed,
                     inodes_visited=self.visited, inode_rows_skipped=self.skipped,
-                    inodes_per_second=self.visited / elapsed, gaps=self.gaps)
+                    inodes_per_second=self.visited / elapsed, gaps=self.gaps, slabs=slabs,
+                    peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if dentries is not None:
+            report["dentries"] = dentries
         if xarray is not None:
             report["xarray"] = xarray
         return report
 
 
-def print_xarray(report):
-    xa = report["xarray"]
-    for name, row in xa["slab_coverage"].items():
-        print(f"{name}: {row['attributed_objs']:,} attributed objects")
+def print_slabs(report):
+    slabs = report["slabs"]
+    print(f"{'Slab':26} {'Objects':>12} {'Start bytes':>14} {'Start %':>10} "
+          f"{'End bytes':>14} {'End %':>10}")
+    for name, row in slabs["coverage"].items():
+        count = row["attributed_objs"]
+        fields = [f"{name:26}", f"{count:12,}" if count is not None else f"{'disabled':>12}"]
         for when in ("start", "end"):
             sample = row[when]
-            if sample is not None:
-                fraction = sample["fraction"]
-                percent = f"{fraction:.2%}" if fraction is not None else "unavailable"
-                print(f"  {when} {sample['attributed_bytes']:,} of {sample['active_bytes']:,} "
-                      f"active bytes ({percent}), {sample['unexplained_bytes']:,} bytes unexplained")
+            if sample is None:
+                fields.extend((f"{'-':>14}", f"{'-':>10}"))
             else:
-                print(f"  {when} cache missing or merged in /proc/slabinfo")
+                fraction = sample["fraction"]
+                fields.extend((f"{sample['attributed_bytes']:14,}",
+                               f"{fraction:10.2%}" if fraction is not None else f"{'-':>10}"))
+        print(" ".join(fields))
+    if slabs["unmapped_inode_fs"]:
+        print(f"Unmapped inode filesystems {dict(slabs['unmapped_inode_fs'])}")
+
+    dentry_size = slabs["slabinfo"][0]["dentry"]["objsize"] or 0
+    supers = []
+    roots = []
+    for sb in report["superblocks"]:
+        ident = sb["superblock"]
+        inode = sb["inode_slab"]
+        dentry = sb.get("dentries")
+        total = dentry["total"] if dentry is not None else Counter()
+        dentry_bytes = (total["positive"] + total["negative"]) * dentry_size
+        supers.append((dentry_bytes + (inode["attributed_bytes"] or 0), ident, sb["fs"], sb["id"]))
+        inode_size = slabs["slabinfo"][0][inode["cache"]]["objsize"] if inode["cache"] else None
+        dentry_roots = dentry["btrfs_roots"] if dentry is not None else {}
+        for root in inode["btrfs_roots"].keys() | dentry_roots.keys():
+            counts = dentry_roots.get(root, Counter())
+            size = (counts["positive"] + counts["negative"]) * dentry_size
+            size += inode["btrfs_roots"][root] * (inode_size or 0)
+            roots.append((size, ident, root))
+    for size, ident, fs, name in heapq.nlargest(10, supers):
+        print(f"VFS superblock {ident} {fs} {name!r}: {size:,} attributed bytes")
+    for size, ident, root in heapq.nlargest(10, roots):
+        print(f"VFS superblock {ident} Btrfs root {root}: {size:,} attributed bytes")
+    if "dentries" in report:
+        dentries = report["dentries"]
+        for row in dentries["top_dirs"][:10]:
+            print(f"Directory {row['path'] or row['path_status']}: {row['attributed_bytes']:,} bytes, "
+                  f"{row['positive']:,} positive and {row['negative']:,} negative dentries, "
+                  f"{row['inodes']:,} inodes")
+        print(f"Examined {dentries['inspected']:,} dentries in {dentries['seconds']:.3f}s "
+              f"({dentries['dentries_per_second']:,.0f} dentries/s)", file=sys.stderr)
+
+
+def print_xarray(report):
+    xa = report["xarray"]
     ranked = sorted(report["superblocks"], key=lambda sb: sb["xarray"]["nodes"], reverse=True)
     for sb in ranked[:10]:
         if sb["xarray"]["nodes"]:
@@ -619,12 +936,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output")
     parser.add_argument("--top", type=int, default=2000)
-    parser.add_argument("--xarray", action="store_true", help="attribute XArray nodes and sample slabinfo")
+    parser.add_argument("--xarray", action="store_true", help="attribute XArray nodes")
     parser.add_argument("--xa-node-budget", type=int, default=32_000_000,
                         help="maximum number of XArray nodes inspected (default: %(default)s)")
     parser.add_argument("--top-xa", type=int, default=2000,
                         help="maximum number of XArray inode paths to resolve (default: %(default)s)")
+    parser.add_argument("--dentries", action="store_true", help="walk cached dentry trees")
+    parser.add_argument("--dentry-budget", type=int, default=32_000_000,
+                        help="maximum number of dentries inspected (default: %(default)s)")
+    parser.add_argument("--top-dirs", type=int, default=200,
+                        help="maximum number of directory paths to resolve (default: %(default)s)")
     args = parser.parse_args()
+    if args.dentry_budget < 1:
+        parser.error("--dentry-budget must be positive")
+    if not 1 <= args.top_dirs <= 100_000:
+        parser.error("--top-dirs must be in [1, 100000]")
     if args.xa_node_budget < 1:
         parser.error("--xa-node-budget must be positive")
     if not 1 <= args.top_xa <= 100_000:
@@ -639,7 +965,8 @@ def main():
     started = time.monotonic()
     captured_at = datetime.now(timezone.utc).isoformat()
     budget = args.xa_node_budget if args.xarray else None
-    report = Census(budget).run(args.top, args.top_xa)
+    dentry_budget = args.dentry_budget if args.dentries else None
+    report = Census(budget, dentry_budget, args.top_dirs).run(args.top, args.top_xa)
     report["captured_at"] = captured_at
     with os.fdopen(os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),
                    "w", encoding="utf-8") as stream:
@@ -657,6 +984,7 @@ def main():
         if sb["kind"] == "internal_shmem":
             for origin, pages in sb["internal_shmem_pages"].items():
                 print(f"Internal shmem {origin}: {pages * report['page_size'] / 2**20:.1f} MiB")
+    print_slabs(report)
     if args.xarray:
         print_xarray(report)
     print(f"{report['inodes_visited']:,} inodes, {report['inodes_per_second']:,.0f}/s, "
