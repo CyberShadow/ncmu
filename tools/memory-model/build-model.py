@@ -17,7 +17,9 @@ import numpy as np
 
 # Make the sibling module available when this script runs with python -I.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model_schema import check_amounts, check_generated_name, check_model, check_siblings, parse_timestamp
+from model_schema import (
+    check_amounts, check_generated_name, check_model, check_siblings, dump_model, parse_timestamp,
+)
 
 
 PAGE = 4096
@@ -918,7 +920,7 @@ def main():
     model = build(args.snapshot, args.threshold, captured_at)
     start = time.monotonic()
     with gzip.open(args.output, "wt", encoding="ascii", compresslevel=4) as stream:
-        json.dump(model, stream, separators=(",", ":"), ensure_ascii=True)
+        dump_model(model, stream)
     print(f"gzip export: {time.monotonic() - start:.3f}s, {args.output.stat().st_size:,} bytes, "
           f"peak {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss:,} KiB", file=sys.stderr)
 

@@ -41,6 +41,16 @@ sibling count cannot be reconstructed.
 
 ## Tree shape
 
+Model files contain only valid Unicode. The builder and census merge
+process the original captured text, including non-UTF-8 bytes preserved
+with Python's surrogateescape. On write, both tools encode every string
+and object key. Each non-UTF-8 byte becomes an uppercase `%HH` escape,
+and a literal `%` becomes `%25`. Distinct names stay distinct, and the
+same text has the same spelling in snapshot and census rows. Alias
+selection compares the original paths, shortest first and then
+lexically. The merge decodes model text on read. Display tools use the
+encoded names as written.
+
 `trees[perspective][axis]` supplies a root. Perspectives are `ram`,
 `swap` and `dirty`. Each has `type`, `units`, `files`,
 `processes_program_fair` and `processes_ppid_fair`. RAM adds

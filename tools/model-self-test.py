@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """Exercise the offline model pipeline with synthetic rows and census data."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 import gzip
+from io import StringIO
 import json
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 TOOLS = Path(__file__).resolve().parent
 BUILDER = runpy.run_path(str(TOOLS / "memory-model" / "build-model.py"))
 MERGE = runpy.run_path(str(TOOLS / "merge-cache-census.py"))
-from model_schema import check_tree, parse_census_date, parse_timestamp
+from model_schema import (
+    check_tree, decode_text, dump_model, encode_model_text, encode_text, load_model,
+    parse_census_date, parse_timestamp,
+)
 
 Generated = BUILDER["Generated"]
 Node = BUILDER["Node"]
@@ -56,7 +63,72 @@ def census(paths=()):
     }
 
 
+def write_capture(directory, name, rows):
+    with gzip.open(directory / f"{name}.jsonl.gz", "wt", encoding="utf-8") as capture:
+        for row in rows:
+            capture.write(json.dumps(row) + "\n")
+
+
+def written(model) -> dict:
+    stream = StringIO()
+    dump_model(model, stream)
+    parsed = json.loads(stream.getvalue())
+    json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+    return parsed
+
+
+@contextmanager
+def run_merge(model_dict, census_dict):
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        source = directory / "model.json.gz"
+        report = directory / "census.json"
+        output = directory / "out.json.gz"
+        with gzip.open(source, "wt", encoding="ascii") as stream:
+            dump_model(model_dict, stream)
+        with report.open("w", encoding="utf-8") as stream:
+            json.dump(census_dict, stream)
+        subprocess.run(
+            [sys.executable, "-IB", str(TOOLS / "merge-cache-census.py"), source, report, output],
+            check=True, stdout=subprocess.PIPE,
+        )
+        with gzip.open(output, "rt", encoding="ascii") as stream:
+            parsed = json.load(stream)
+        json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+        yield parsed, output
+
+
+def census_filesystem(root):
+    cache = next(child for child in root["children"] if child["name"] == CACHE)
+    return next(child for child in cache["children"] if child.get("filesystem") == "ext4")
+
+
+def row_path(root):
+    directory, = root["children"]
+    leaf, = directory["children"]
+    return [directory["name"], leaf["name"]]
+
+
 class ModelTests(unittest.TestCase):
+    def test_text_codec(self):
+        faithful = "a\udcff%FF%"
+        encoded = "a%FF%25FF%25"
+        self.assertEqual(encode_text(faithful), encoded)
+        self.assertEqual(decode_text(encoded), faithful)
+        self.assertEqual(encode_text("é"), "é")
+        self.assertEqual(decode_text("é"), "é")
+        for invalid in ("%", "%2", "%41", "%ff"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode_text(invalid)
+        with self.assertRaises(UnicodeEncodeError):
+            encode_text("\ud800")
+        self.assertEqual(
+            encode_model_text({"key%": {7: ("\udc80", "é", None, True, 1, 2.5)}}),
+            {"key%25": {7: ["%80", "é", None, True, 1, 2.5]}},
+        )
+        with self.assertRaises(TypeError):
+            encode_model_text(object())
+
     def test_load_processes_uses_argv0_or_comm(self):
         cases = (
             ("path", {"cmdline": "/usr/local/bin/claude\0--resume\0"}, "claude"),
@@ -65,6 +137,7 @@ class ModelTests(unittest.TestCase):
             ("empty argv0", {"cmdline": "\0/usr/bin/ignored\0"}, "kworker"),
             ("empty basename", {"cmdline": "/usr/local/bin/\0"}, "kworker"),
             ("login shell", {"cmdline": "-bash\0"}, "-bash"),
+            ("literal escape", {"cmdline": "/usr/bin/worker-%FF\0"}, "worker-%FF"),
             ("sshd title", {"cmdline": "sshd: user@pts/0\0"}, "sshd"),
             ("colon in directory", {"cmdline": "/opt/releases: old/bin/claude\0"}, "claude"),
             ("colon in absolute filename", {"cmdline": "/usr/bin/task: runner\0"}, "task: runner"),
@@ -73,15 +146,114 @@ class ModelTests(unittest.TestCase):
         )
         with TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            with gzip.open(directory / "processes.jsonl.gz", "wt", encoding="utf-8") as capture:
-                for pid, (_, fields, _) in enumerate(cases, 1):
-                    row = dict(pid=pid, comm=" kworker\n", exe="/opt/versioned/2.1.352", **fields)
-                    capture.write(json.dumps(row) + "\n")
+            write_capture(directory, "processes", (
+                dict(pid=pid, comm=" kworker\n", exe="/opt/versioned/2.1.352", **fields)
+                for pid, (_, fields, _) in enumerate(cases, 1)
+            ))
             processes = BUILDER["load_processes"](directory)
 
         for pid, (case, _, program) in enumerate(cases, 1):
             with self.subTest(case=case):
                 self.assertEqual(processes[pid]["program"], program)
+
+    def test_model_labels_escape_non_utf8_capture_bytes(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            write_capture(directory, "processes", [
+                {"pid": 7, "cmdline": "/usr/bin/worker-\udcff\0", "comm": "old\udcff"},
+            ])
+            write_capture(directory, "files", [
+                {"dev": 1, "inode": 2, "path": "/mnt/data-\udcfe"},
+            ])
+            processes = BUILDER["load_processes"](directory)
+            files, file_paths, _ = BUILDER["load_files"](directory, {1: "/mnt"}, {})
+
+        self.assertEqual(processes[7]["program"], "worker-\udcff")
+        self.assertEqual(processes[7]["comm"], "old\udcff")
+        self.assertEqual(files[1, 2]["path"], "/mnt/data-\udcfe")
+        self.assertEqual(file_paths[1, 2], ("/mnt", "data-\udcfe"))
+        program_path, _ = BUILDER["process_paths"](processes)[7]
+        root = Node(Generated("ram", "normal"))
+        root.add(program_path, "Test", 1)
+        root.add(file_paths[1, 2], "Test", 1)
+        result = written({"processes": processes, "tree": root.export(0, ("ram", "test"))})
+
+        self.assertEqual(result["processes"]["7"]["program"], "worker-%FF")
+        self.assertEqual(result["processes"]["7"]["comm"], "old%FF")
+        labels = {row["name"]: row["children"][0]["name"] for row in result["tree"]["children"]}
+        self.assertEqual(labels, {"worker-%FF ×1": "worker-%FF (7)", "/mnt": "data-%FE"})
+
+    def test_merge_encodes_census_file_and_mount(self):
+        report = census(("/mnt-\udcff/doc-\udcfe",))
+        report["superblocks"][0]["mounts"] = [{"point": "/mnt-\udcff"}]
+        with run_merge(model(1), report) as (result, _):
+            for axis, root in result["trees"]["ram"].items():
+                with self.subTest(axis=axis):
+                    fs = census_filesystem(root)
+                    self.assertEqual(fs["name"], "test  /mnt-%FF")
+                    self.assertEqual(fs["mount"], "/mnt-%FF")
+                    data, = fs["children"]
+                    self.assertEqual(row_path(data), ["mnt-%FF", "doc-%FE"])
+
+    def test_literal_percent_matches_across_snapshot_and_census(self):
+        path = "/m%/doc%FE"
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            write_capture(directory, "files", [{"dev": 1, "inode": 2, "path": path}])
+            _, file_paths, _ = BUILDER["load_files"](directory, {1: "/m%"}, {})
+
+        dirty = Node(Generated("dirty", "normal"))
+        dirty.add(file_paths[1, 2], CACHE, 1)
+        base = model(1)
+        base["trees"]["dirty"] = {"files": dirty.export(0, ("dirty", "files"))}
+        report = census((path,))
+        report["superblocks"][0]["mounts"] = [{"point": "/m%"}]
+        with run_merge(base, report) as (result, output):
+            self.assertEqual(row_path(result["trees"]["dirty"]["files"]), ["/m%25", "doc%25FE"])
+            fs = census_filesystem(result["trees"]["ram"]["files"])
+            self.assertEqual(fs["name"], "test  /m%25")
+            data, = fs["children"]
+            self.assertEqual(row_path(data), ["m%25", "doc%25FE"])
+            with gzip.open(output, "rt", encoding="ascii") as stream:
+                faithful = load_model(stream)
+
+        self.assertEqual(row_path(faithful["trees"]["dirty"]["files"]), ["/m%", "doc%FE"])
+        fs = census_filesystem(faithful["trees"]["ram"]["files"])
+        data, = fs["children"]
+        self.assertEqual(row_path(data), ["m%", "doc%FE"])
+
+    def test_alias_selection_uses_original_text(self):
+        with self.subTest(source="snapshot files"), TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            write_capture(directory, "files", [
+                {"dev": 1, "inode": 2, "path": "/abc"},
+                {"dev": 1, "inode": 2, "path": "/a%"},
+                {"dev": 1, "inode": 3, "path": "/m/bb"},
+                {"dev": 1, "inode": 3, "path": "/m/\udcff"},
+            ])
+            files, _, _ = BUILDER["load_files"](directory, {1: "/"}, {})
+            self.assertEqual(files[1, 2]["path"], "/a%")
+            self.assertEqual(files[1, 3]["path"], "/m/\udcff")
+
+        with self.subTest(source="snapshot mounts"), TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            write_capture(directory, "global", [{
+                "path": "/proc/self/mountinfo",
+                "text": "10 1 0:1 / /mnt rw - btrfs /dev/test rw\n"
+                        "11 1 0:2 / /m% rw - btrfs /dev/test rw\n",
+            }])
+            mountinfo, = BUILDER["records"](directory / "global.jsonl.gz")
+            by_dev, by_path, _ = BUILDER["mount_tables"](mountinfo["text"])
+            self.assertEqual(by_dev, {1: "/m%", 2: "/m%"})
+            self.assertEqual(by_path, {"/mnt": "/m%", "/m%": "/m%"})
+
+        with self.subTest(source="census mounts"):
+            report = census(("/m%/doc",))
+            report["superblocks"][0]["mounts"] = [{"point": "/mnt"}, {"point": "/m%"}]
+            with run_merge(model(1), report) as (result, _):
+                fs = census_filesystem(result["trees"]["ram"]["files"])
+                self.assertEqual(fs["name"], "test  /m%25")
+                self.assertEqual(fs["mount"], "/m%25")
 
     def test_process_paths_use_program_for_groups_and_labels(self):
         processes = {

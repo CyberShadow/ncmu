@@ -1,7 +1,8 @@
-"""Invariants and timestamp parsing shared by the model builder and merge."""
+"""Invariants, timestamp parsing and model text encoding shared by the model builder and merge."""
 
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+import json
 import re
 
 
@@ -16,6 +17,56 @@ TIMESTAMP = re.compile(
     DATE + r"T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]+))?"
     r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
+TEXT_ESCAPES = {ord("%"): "%25",
+                **{0xDC00 + byte: f"%{byte:02X}" for byte in range(0x80, 0x100)}}
+TEXT_ESCAPE = re.compile(r"%(25|[89A-F][0-9A-F])?")
+
+
+def encode_text(value):
+    encoded = value.translate(TEXT_ESCAPES)
+    encoded.encode("utf-8")
+    return encoded
+
+
+def decode_text(value):
+    value.encode("utf-8")
+
+    def unescape(match):
+        byte = match[1]
+        if byte is None:
+            raise ValueError(f"invalid model text escape at offset {match.start()}")
+        return "%" if byte == "25" else chr(0xDC00 + int(byte, 16))
+
+    return TEXT_ESCAPE.sub(unescape, value)
+
+
+def map_model_text(value, transform):
+    if isinstance(value, str):
+        return transform(value)
+    if isinstance(value, dict):
+        return {transform(key) if isinstance(key, str) else key: map_model_text(item, transform)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [map_model_text(item, transform) for item in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    raise TypeError(f"unsupported model value type: {type(value).__name__}")
+
+
+def encode_model_text(value):
+    return map_model_text(value, encode_text)
+
+
+def decode_model_text(value):
+    return map_model_text(value, decode_text)
+
+
+def dump_model(model, stream):
+    json.dump(encode_model_text(model), stream, separators=(",", ":"), ensure_ascii=True)
+
+
+def load_model(stream):
+    return decode_model_text(json.load(stream))
 
 
 def parse_timestamp(value):

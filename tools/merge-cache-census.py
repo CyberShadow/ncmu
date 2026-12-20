@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / "memory-model"))
 from model_schema import (
     check_amounts, check_generated_name, check_model, check_siblings, check_tree, parse_census_date,
+    dump_model, load_model,
 )
 
 CACHE = "Cached files"
@@ -166,8 +167,8 @@ def merge(model, census, census_date=None):
 
 
 def read(model, census, census_date=None):
-    with gzip.open(model, "rt") as source, open(census) as later:
-        return merge(json.load(source), json.load(later), census_date)
+    with gzip.open(model, "rt", encoding="ascii") as source, open(census) as later:
+        return merge(load_model(source), json.load(later), census_date)
 
 
 def main():
@@ -181,8 +182,8 @@ def main():
         model = read(args.model, args.census, args.census_date)
     except ValueError as exc:
         parser.error(str(exc))
-    with gzip.open(args.output, "xt") as output:
-        json.dump(model, output, separators=(",", ":"))
+    with gzip.open(args.output, "xt", encoding="ascii") as output:
+        dump_model(model, output)
     print("Census disk totals, RAM merge accounting, and full model invariants passed")
 
 
