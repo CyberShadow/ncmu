@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+MADV_PAGEOUT = 21  # Linux UAPI. The pinned Python mmap omits it.
+
 python, census = sys.argv[1:]
 page_size = os.sysconf("SC_PAGE_SIZE")
 payload = os.urandom(16 * 1024 * 1024)
@@ -97,6 +99,17 @@ with open(sparse_path, "wb") as stream:
         stream.seek(index * page_size)
         stream.write(payload[:page_size])
 
+# Reclaim via MADV_PAGEOUT leaves workingset shadows in the ext4 mapping.
+shadow_path = "/ext4/shadow"
+with open(shadow_path, "w+b", buffering=0) as stream:
+    stream.write(payload)
+    os.fdatasync(stream.fileno())
+    shadow_inode = os.fstat(stream.fileno()).st_ino
+    with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_COPY) as mapping:
+        for index in range(0, len(mapping), page_size):
+            assert mapping[index] == payload[index]
+        mapping.madvise(MADV_PAGEOUT)
+
 without_xarray = sample("without-xarray")
 assert "xarray" not in without_xarray
 with open("/proc/slabinfo") as stream:
@@ -150,6 +163,13 @@ for path, indices in (("/dev/shm/named", range(expected_pages)),
     [row] = [row for row in xa["top_inodes"] if row["path"] == path]
     assert row["pages"] == len(indices) and row["values"] == 0, row
     assert row["nodes"] == expected_nodes(indices, chunk_size), row
+
+shadow_rows = [row for row in xa["top_inodes"] if row["path"] == shadow_path]
+# A walk that encounters a gap produces no XArray row for that inode.
+assert len(shadow_rows) == 1, (shadow_path, shadow_rows, baseline["gaps"])
+[shadow] = shadow_rows
+assert shadow["inode"] == shadow_inode, shadow
+assert shadow["pages"] == 0 and shadow["values"] > 0 and shadow["nodes"] >= 1, shadow
 
 trees = btrfs["xarray"]["other_trees"]
 extent_buffers = trees["extent_buffers"]

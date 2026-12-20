@@ -58,6 +58,7 @@ ranked by node count. The JSON includes start and end slabinfo snapshots;
 a missing or merged cache has null counts and no coverage fraction.
 
 The VMs check exact node geometry with dense and sparse files on
-`huge=never` tmpfs. The workload leaves shadow-entry validation out because
-dropping cache with `POSIX_FADV_DONTNEED` does not create shadows and
-pressure-driven eviction has no deterministic result across these guests.
+`huge=never` tmpfs. For shadows, the fixture faults a private mapping of a
+synced ext4 file, reclaims the pages with `MADV_PAGEOUT`, and checks that
+the mapping retains value entries and nodes after its resident pages reach
+zero. Node and value counts depend on folio size.
