@@ -3,7 +3,7 @@ module ncmu.main;
 import std.stdio : stderr;
 import ncmu.app : run;
 import ncmu.ui.terminal : ColorMode;
-import ncmu.model.json : loadModel;
+import ncmu.model.json_v2 : loadModel;
 
 int main(string[] args)
 {

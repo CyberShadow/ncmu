@@ -6,8 +6,8 @@ version (unittest)
     import std.file : readText;
     import std.string : join, strip;
 
-    import ncmu.model.json : parseModel;
-    import ncmu.model.model : Axis, Tree, TreeId;
+    import ncmu.model.json_v2 : parseModel;
+    import ncmu.model.v2 : Axis, Tree, TreeId;
     import ncmu.model.palette : ACTIVE, BG, Color;
     import ncmu.ui.cells : CellBuffer, initLocale;
     import ncmu.ui.render : Geometry, render;
@@ -16,7 +16,7 @@ version (unittest)
 
     private auto fixture()
     {
-        return parseModel(readText("tests/fixtures/model.json"));
+        return parseModel(readText("tests/fixtures/model-v2.json"));
     }
 
     private string textAt(const ref CellBuffer screen, int y, int x, int end)
@@ -122,7 +122,7 @@ unittest // The initial 100×30 frame matches the synthetic snapshot.
 
 unittest // Every heading fits even at the panel cutoff and the minimum width.
 {
-    import ncmu.model.model : Accounting, Grouping;
+    import ncmu.model.v2 : Accounting, Grouping;
 
     initLocale();
     auto model = fixture();
@@ -425,7 +425,7 @@ unittest // A paging row inherits hatching from its unresolved parent.
     import std.algorithm : countUntil;
     import std.json : JSONValue, parseJSON;
 
-    auto input = parseJSON(readText("tests/fixtures/model.json"));
+    auto input = parseJSON(readText("tests/fixtures/model-v2.json"));
     input["trees"]["ram"]["type"]["children"].array[1]["children"].array[0]
         ["children"].array[1]["role"] = JSONValue("remainder");
     auto model = parseModel(input.toString());
@@ -448,7 +448,7 @@ version (unittest)
 private Tree wideTree(bool deep = false)
 {
     import std.format : format;
-    import ncmu.model.model : Node;
+    import ncmu.model.v2 : Node;
     import ncmu.model.palette : typePalette;
 
     auto tree = new Tree;
@@ -559,7 +559,7 @@ unittest // Every palette swatch fits above the footer at the minimum size.
     auto tree = model.trees[TreeId("ram", Axis.type)];
     tree.types = typePalette.dup;
     // Keep the real layout and compositional indexes consistent with the new palette.
-    import ncmu.model.model : Node;
+    import ncmu.model.v2 : Node;
     void remap(Node node)
     {
         node.comp.length = tree.types.length;
@@ -785,7 +785,7 @@ unittest // Outside and pruned names are muted until selected.
 version (unittest)
 {
     import std.algorithm : countUntil;
-    import ncmu.model.model : Accounting, Grouping;
+    import ncmu.model.v2 : Accounting, Grouping;
     import ncmu.model.palette : MUTED;
     import ncmu.view.state : ViewState;
 }

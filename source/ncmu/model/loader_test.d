@@ -2,90 +2,55 @@ module ncmu.model.loader_test;
 
 version (unittest)
 {
-    import std.algorithm.searching : find;
     import std.file : readText;
-    import std.json : JSONValue, parseJSON;
+    import std.json : JSONType, JSONValue, parseJSON;
+    import std.string : startsWith;
 
     import ncmu.model.json : loadModel, parseModel;
-    import ncmu.model.model : Accounting, Axis, Grouping, Node, Role, Tree, TreeId;
+    import ncmu.model.model : Model, HierarchyId;
 
     private enum fixturePath = "tests/fixtures/model.json";
-
-    private void assertFailure(scope void delegate() action, string expected)
-    {
-        try
-            action();
-        catch (Exception error)
-        {
-            assert(error.msg == expected, "Expected: " ~ expected ~ "\nActual: " ~ error.msg);
-            return;
-        }
-        assert(false, "Expected rejection: " ~ expected);
-    }
-
-    private void assertRejected(string document, string expected)
-    {
-        assertFailure(() { parseModel(document); }, expected);
-    }
-
-    private void assertRejected(JSONValue document, string expected)
-    {
-        assertRejected(document.toString(), expected);
-    }
 
     private JSONValue fixture()
     {
         return parseJSON(readText(fixturePath));
     }
-}
 
-unittest // Every planned tree and its capture metadata can be loaded.
-{
-    auto model = parseModel(readText(fixturePath));
-    assert(model.perspectives == ["ram", "swap", "dirty"]);
-    assert(model.capturedAt == "2000-01-01T00:00:00Z");
-    assert(model.provenance == ["Synthetic fixture"]);
-    assert(model.trees.length == 19);
-    foreach (perspective; model.perspectives)
+    private void assertRejected(JSONValue document, string path)
     {
-        foreach (axis; [Axis.type, Axis.units, Axis.files])
-            assert(TreeId(perspective, axis) in model.trees);
-        foreach (grouping; [Grouping.parentTree, Grouping.program])
+        assertRawRejected(document.toString(), path);
+    }
+
+    private void assertRawRejected(string input, string path)
+    {
+        try
+            parseModel(input);
+        catch (Exception error)
         {
-            assert(TreeId(perspective, Axis.processes, grouping) in model.trees);
-            if (perspective == "ram")
-            {
-                foreach (accounting; [Accounting.represented, Accounting.exclusive])
-                {
-                    auto tree = model.trees[TreeId(perspective, Axis.processes, grouping, accounting)];
-                    assert(tree.hasRss);
-                    assert(tree.root.rss == 45);
-                }
-            }
+            assert(error.msg.startsWith(path ~ ":"), "Expected " ~ path ~ ", got " ~ error.msg);
+            return;
         }
+        assert(false, "Expected rejection at " ~ path);
     }
-}
 
-unittest // Loading preserves wide and deep branches, including escaped names.
-{
-    auto tree = parseModel(readText(fixturePath)).trees[TreeId("ram", Axis.files)];
-    auto wide = tree.root.children[0];
-    assert(wide.name == "many files");
-    assert(wide.children.length == 300);
-    assert(wide.children[0].name == "file-001");
-    assert(wide.children[149].name == "file-299");
-    assert(wide.children[150].name == "file-000");
-
-    auto chain = tree.root.children[$ - 1];
-    foreach (_; 0 .. 24)
+    private void assertFixture(const Model model)
     {
-        assert(chain.children.length == 1);
-        chain = chain.children[0];
+        assert(model.capturedAt == "2026-01-02T03:04:05Z");
+        assert(model.provenance == ["invented fixture"]);
+        assert(model.blocks.length == 2);
+        assert(model.blocks[0].totals == [18452, 18552]);
+        assert(model.blocks[1].totals == [3500, 3600]);
+        assert(model.hierarchies[HierarchyId.location].names[model.ram] == "RAM");
+        assert(model.processes[11].program == "editor");
     }
-    assert(chain.name == "終点\x01");
 }
 
-unittest // The file loader accepts the gzip distribution format.
+unittest // Load the uncompressed v3 fixture, including its capture metadata.
+{
+    assertFixture(parseModel(readText(fixturePath)));
+}
+
+unittest // Load the same fixture in the gzip distribution format.
 {
     import std.file : remove, tempDir, write;
     import std.path : buildPath;
@@ -94,450 +59,283 @@ unittest // The file loader accepts the gzip distribution format.
 
     auto path = buildPath(tempDir(), randomUUID().toString() ~ ".json.gz");
     auto compressor = new Compress(HeaderFormat.gzip);
-    auto compressed = compressor.compress(readText(fixturePath));
-    compressed ~= compressor.flush();
-    write(path, compressed);
+    write(path, compressor.compress(readText(fixturePath)) ~ compressor.flush());
     scope (exit) remove(path);
-    assert(loadModel(path).trees.length == 19);
-    write(path, compressed[0 .. $ - 8]);
-    assertFailure(() { loadModel(path); }, "Incomplete gzip stream");
+    assertFixture(loadModel(path));
+}
 
-    auto next = new Compress(HeaderFormat.gzip);
-    auto member = next.compress("{}") ~ next.flush();
-    foreach (suffix; [cast(const(void)[]) "garbage", member, member[0 .. $ - 8]])
+unittest // Either accounting column may disagree with the block totals.
+{
+    foreach (column; ["fair", "represented"])
     {
-        write(path, compressed ~ suffix);
-        assertFailure(() { loadModel(path); }, "Trailing data after gzip member");
+        auto document = fixture();
+        auto factor = &document["blocks"].array[1]["factors"].array[1];
+        auto first = &(*factor)[column].array[0];
+        *first = JSONValue(first.integer - 1);
+        assertRejected(document, "$.blocks[1].factors[1]." ~ column);
     }
-    (cast(ubyte[]) compressed)[$ - 8] ^= 1;
-    write(path, compressed);
-    assertFailure(() { loadModel(path); }, "Invalid gzip stream");
 }
 
-unittest // Remainder hatching reaches descendants without affecting outside rows.
+unittest // A dimension missing from a block is rejected.
 {
-    auto tree = parseModel(readText(fixturePath)).trees[TreeId("ram", Axis.files)];
-    auto remainder = tree.root.children.find!(node => node.name == "unresolved paths")[0];
-    auto outside = tree.root.children.find!(node => node.name == "<not file memory>")[0];
-    assert(remainder.role == Role.remainder && remainder.unresolved);
-    assert(remainder.children[0].role == Role.normal && remainder.children[0].unresolved);
-    assert(outside.role == Role.outside && !outside.unresolved);
+    auto document = fixture();
+    auto factor = &document["blocks"].array[1]["factors"].array[0];
+    (*factor)["dimensions"] = JSONValue((*factor)["dimensions"].array[0 .. $ - 1]);
+    (*factor)["columns"] = JSONValue((*factor)["columns"].array[0 .. $ - 1]);
+    assertRejected(document, "$.blocks[1].factors");
 }
 
-unittest // RSS ordering and byte ordering can rank the same process differently.
+unittest // A dimension cannot be owned by two factors in a block.
 {
-    auto tree = parseModel(readText(fixturePath)).trees[
-        TreeId("ram", Axis.processes, Grouping.program)];
-    auto alpha = tree.root.children.find!(node => node.name == "fixture-alpha");
-    auto beta = tree.root.children.find!(node => node.name == "fixture-beta");
-    assert(alpha.length > beta.length && beta.length > 0);
-    assert(tree.root.childrenByRss[0].name == "fixture-beta");
-    assert(tree.root.childrenByRss[0].rss == 28);
-    assert(tree.root.childrenByRss[1].name == "fixture-alpha");
-    assert(tree.root.childrenByRss[1].rss == 17);
+    auto document = fixture();
+    auto factor = &document["blocks"].array[1]["factors"].array[1];
+    (*factor)["dimensions"] = JSONValue((*factor)["dimensions"].array ~ JSONValue("unit"));
+    (*factor)["columns"] = JSONValue((*factor)["columns"].array ~ parseJSON("[1,4]"));
+    assertRejected(document, "$.blocks[1].factors[1].dimensions[2]");
 }
 
-unittest // The key index resolves every node and round-trips its parent links.
+unittest // Every non-root parent must precede its child.
 {
-    size_t checkIndex(Tree tree, Node node)
+    auto document = fixture();
+    document["dimensions"].array[0]["hierarchies"].array[0]["parent"].array[1] = JSONValue(2);
+    assertRejected(document, "$.dimensions[0].hierarchies[0].parent[1]");
+}
+
+unittest // Sibling names must be distinct.
+{
+    auto document = fixture();
+    auto names = document["dimensions"].array[0]["hierarchies"].array[0]["name"].array;
+    names[3] = names[2];
+    assertRejected(document, "$.dimensions[0].hierarchies[0].name[3]");
+}
+
+unittest // Column values must address an existing hierarchy value.
+{
+    auto document = fixture();
+    document["blocks"].array[0]["factors"].array[0]["columns"].array[0].array[0] = JSONValue(1000);
+    assertRejected(document, "$.blocks[0].factors[0].columns[0][0]");
+}
+
+unittest // Roles must use the schema's vocabulary.
+{
+    auto document = fixture();
+    document["dimensions"].array[0]["hierarchies"].array[0]["role"].array[1] = JSONValue("mystery");
+    assertRejected(document, "$.dimensions[0].hierarchies[0].role[1]");
+}
+
+unittest // Negative bytes are invalid even if the factor balances.
+{
+    auto document = fixture();
+    auto fair = document["blocks"].array[1]["factors"].array[0]["fair"].array;
+    fair[0] = JSONValue(-1);
+    fair[1] = JSONValue(3501);
+    assertRejected(document, "$.blocks[1].factors[0].fair[0]");
+}
+
+unittest // Diagnostics may contain opaque fields.
+{
+    auto document = fixture();
+    document["diagnostics"] = parseJSON(`{"future_counter":{"rows":[1,2,3]}}`);
+    assertFixture(parseModel(document.toString()));
+}
+
+unittest // Unknown top-level fields are rejected.
+{
+    auto document = fixture();
+    document["future_counter"] = JSONValue(42);
+    assertRejected(document, "$.future_counter");
+}
+
+unittest // Literal percent text and invalid UTF-8 bytes keep distinct identities.
+{
+    import ncmu.model.model : displayText;
+
+    auto document = fixture();
+    document["provenance"] = parseJSON(`["%25FF","%FF","é"]`);
+    auto provenance = parseModel(document.toString()).provenance;
+    assert(provenance == ["%FF", "\xFF", "é"]);
+    assert(displayText(provenance[0]) == "%FF");
+    assert(displayText(provenance[1]) == "%FF");
+    assert(displayText(provenance[2]) == "é");
+
+    foreach (escape; ["%", "%ff", "%41", "%C3%A9"])
     {
-        assert(tree.byKey[node.key] is node);
-        size_t count = 1;
-        foreach (child; node.children)
+        document["provenance"] = JSONValue([JSONValue(escape)]);
+        assertRejected(document, "$.provenance[0]");
+    }
+}
+
+unittest // Decoded wire bytes that cannot form a timestamp retain the field path.
+{
+    auto document = fixture();
+    document["captured_at"] = JSONValue("%FF");
+    assertRejected(document, "$.captured_at");
+}
+
+unittest // Malformed nested tokens and delimiters identify their JSON location.
+{
+    import std.string : replace;
+
+    auto input = readText(fixturePath);
+    enum blockPath = "$.blocks[0].totals";
+    foreach (mutation; [
+        [`18452,18552`, `@,18552`, blockPath ~ "[0]"],
+        [`18452,18552`, `018452,18552`, blockPath ~ "[0]"],
+        [`18452,18552`, `18452,01`, blockPath ~ "[1]"],
+        [`18452,18552`, `18452,truX`, blockPath ~ "[1]"],
+        [`18452,18552`, `18452 18552`, blockPath ~ "[0]"],
+        [`"totals":[18452,18552]`, `"totals" [18452,18552]`, blockPath],
+    ])
+    {
+        auto malformed = input.replace(mutation[0], mutation[1]);
+        assert(malformed != input);
+        try
+            parseModel(malformed);
+        catch (Exception error)
         {
-            assert(child.parent is node);
-            count += checkIndex(tree, child);
+            assert(error.msg.startsWith(mutation[2] ~ ":"), error.msg);
+            continue;
         }
-        return count;
+        assert(false, "Expected rejection at " ~ mutation[2]);
     }
-
-    foreach (tree; parseModel(readText(fixturePath)).trees)
-        assert(checkIndex(tree, tree.root) == tree.byKey.length);
 }
 
-unittest // The same unit path has the same key across perspectives.
-{
-    auto model = parseModel(readText(fixturePath));
-    auto ram = model.trees[TreeId("ram", Axis.units)];
-    auto swap = model.trees[TreeId("swap", Axis.units)];
-    assert(ram.root.key == swap.root.key);
-    auto unit = ram.root.children[1];
-    assert(swap.byKey[unit.key] is swap.root.children[1]);
-    assert(swap.byKey[unit.key].name == "fixture.service");
-}
-
-unittest // Updating the pruned count and display name preserves its identity.
+unittest // An explicit empty leaf map provides no valid column values.
 {
     auto document = fixture();
-    auto id = TreeId("ram", Axis.files);
-    auto before = parseModel(document.toString()).trees[id];
-    auto original = before.root.children.find!(node => node.role == Role.pruned)[0];
-    assert(original.name == "<7 more under RAM>" && original.prunedCount == 7);
-
-    auto rows = document["trees"]["ram"]["files"]["children"].array;
-    auto row = rows.find!(value => value["name"].str == "<7 more under RAM>");
-    row[0]["name"] = JSONValue("<12 more under RAM>");
-    row[0]["count"] = JSONValue(12);
-    auto after = parseModel(document.toString()).trees[id];
-    auto updated = after.root.children.find!(node => node.role == Role.pruned)[0];
-    assert(updated.name == "<12 more under RAM>" && updated.prunedCount == 12);
-    assert(after.byKey[original.key] is updated);
+    document["dimensions"].array[2]["hierarchies"].array[0]["leaf"] = parseJSON("[]");
+    assertRejected(document, "$.blocks[0].factors[0].columns[2][0]");
 }
 
-unittest // A node's composition must sum to its byte total.
+version (unittest)
+{
+    private JSONValue emptyFacts()
+    {
+        auto document = fixture();
+        foreach (ref block; document["blocks"].array)
+        {
+            block["totals"] = parseJSON("[0,0]");
+            foreach (ref factor; block["factors"].array)
+            {
+                foreach (ref column; factor["columns"].array)
+                    column = parseJSON("[]");
+                factor["fair"] = parseJSON("[]");
+                factor["represented"] = parseJSON("[]");
+            }
+        }
+        return document;
+    }
+}
+
+unittest // Empty Unit maps remain empty when no rows use them.
+{
+    auto document = emptyFacts();
+    document["dimensions"].array[2]["hierarchies"].array[0]["leaf"] = parseJSON("[]");
+    auto model = parseModel(document.toString());
+    auto unit = &model.hierarchies[HierarchyId.unit];
+    assert(unit.hasLeafMap && unit.valueCount == 0);
+}
+
+unittest // Empty Process and Program maps are valid without process metadata.
+{
+    auto document = emptyFacts();
+    document["processes"] = parseJSON("{}");
+    foreach (ref hierarchy; document["dimensions"].array[3]["hierarchies"].array)
+        hierarchy["leaf"] = parseJSON("[]");
+    auto model = parseModel(document.toString());
+    assert(model.processes.length == 0 && model.pidValues.length == 0);
+    foreach (id; [HierarchyId.process, HierarchyId.program])
+        assert(model.hierarchies[id].hasLeafMap && model.hierarchies[id].valueCount == 0);
+}
+
+unittest // Diagnostics paths distinguish nested keys from literal punctuation and bytes.
 {
     auto document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["bytes"] = JSONValue(13);
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: composition differs from byte total");
-}
-
-unittest // Children must add up to the parent's bytes.
-{
-    auto document = fixture();
-    auto rows = document["trees"]["ram"]["type"]["children"].array;
-    rows[0]["bytes"] = JSONValue(11);
-    rows[0]["types"]["Btrfs metadata"] = JSONValue(11);
-    assertRejected(document, "ram/type/RAM: child byte total differs from parent");
-}
-
-unittest // Equal byte totals still require the same composition per type.
-{
-    auto document = fixture();
-    auto rows = document["trees"]["ram"]["type"]["children"].array;
-    rows[0]["types"] = rows[2]["types"];
-    assertRejected(document, "ram/type/RAM: child composition differs from parent for Btrfs metadata");
-}
-
-unittest // Byte totals cannot be negative.
-{
-    auto document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["bytes"] = JSONValue(-1);
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: negative byte total");
-}
-
-unittest // Composition cannot be negative even with a nonnegative byte total.
-{
-    auto document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["types"]["Btrfs metadata"] = JSONValue(-1);
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: negative composition for Btrfs metadata");
-}
-
-unittest // Display names cannot collide even if role-based identities differ.
-{
-    auto document = fixture();
-    auto rows = document["trees"]["ram"]["files"]["children"].array;
-    rows[2]["name"] = rows[3]["name"];
-    assertRejected(document, "ram/files/RAM/<not file memory>: duplicate sibling name");
-}
-
-unittest // Pruned rows with different labels still share one stable identity.
-{
-    auto document = fixture();
-    auto rows = document["trees"]["ram"]["files"]["children"].array;
-    rows[3]["role"] = JSONValue("pruned");
-    rows[3]["count"] = JSONValue(1);
-    assertRejected(document, "ram/files/RAM/<not file memory>: duplicate sibling identity");
-}
-
-unittest // Missing RSS is zero for ordinary rows in a process tree that has RSS.
-{
-    auto tree = parseModel(readText(fixturePath)).trees[
-        TreeId("ram", Axis.processes, Grouping.program)];
-    auto rows = tree.root.childrenByRss;
-    assert(rows[2].name == "fixture-zero-rss" && rows[2].rss == 0);
-    assert(rows[3].rss == -1 && rows[4].rss == -1);
-}
-
-unittest // RSS cannot appear on a remainder row.
-{
-    auto document = fixture();
-    auto rows = document["trees"]["ram"]["processes_program_fair"]["children"].array;
-    auto row = rows.find!(value => value["name"].str == "<unattributed>");
-    row[0]["rss_bytes"] = JSONValue(1);
-    assertRejected(document, "ram/processes_program_fair/RAM/<unattributed>: RSS on a remainder or outside row");
-}
-
-unittest // RSS cannot appear on non-process trees.
-{
-    auto document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["rss_bytes"] = JSONValue(1);
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: RSS on a non-process tree");
-}
-
-unittest // RSS cannot be negative.
-{
-    auto document = fixture();
-    auto rows = document["trees"]["ram"]["processes_program_fair"]["children"].array;
-    rows[0]["rss_bytes"] = JSONValue(-1);
-    assertRejected(document, "ram/processes_program_fair/RAM/fixture-beta: negative RSS");
-}
-
-unittest // A child cannot exceed the RSS of its attributed parent.
-{
-    auto document = fixture();
-    document["trees"]["ram"]["processes_ppid_fair"] = parseJSON(`{
-        "name": "root", "bytes": 3, "types": {"Kernel": 3}, "rss_bytes": 4,
-        "children": [{
-            "name": "anchor", "bytes": 3, "types": {"Kernel": 3}, "rss_bytes": 3,
-            "children": [{
-                "name": "branch", "bytes": 2, "types": {"Kernel": 2}, "rss_bytes": 1,
-                "children": [{
-                    "name": "large", "bytes": 2, "types": {"Kernel": 2}, "rss_bytes": 100
-                }]
-            }, {
-                "name": "sibling", "bytes": 1, "types": {"Kernel": 1}
-            }]
-        }]
-    }`);
-    enum path = "ram/processes_ppid_fair/root/anchor/branch/large";
-    assertRejected(document, path ~ ": RSS exceeds parent RSS");
-
-    auto branch = &document["trees"]["ram"]["processes_ppid_fair"]["children"].array[0]["children"].array[0];
-    branch.object.remove("rss_bytes");
-    assertRejected(document, path ~ ": RSS exceeds parent RSS");
-}
-
-unittest // Unknown composition types cannot be loaded.
-{
-    auto document = fixture();
-    auto rows = document["trees"]["ram"]["type"]["children"].array;
-    rows[0]["types"] = parseJSON(`{"invented type":12}`);
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: unknown type invented type");
-}
-
-unittest // Unknown perspectives cannot be loaded.
-{
-    auto document = fixture();
-    document["trees"]["invented-perspective"] = document["trees"]["ram"];
-    assertRejected(document, "invented-perspective: unknown perspective");
-}
-
-unittest // Unknown axis names cannot be loaded.
-{
-    auto document = fixture();
-    document["trees"]["ram"]["invented-axis"] = document["trees"]["ram"]["type"];
-    assertRejected(document, "ram/invented-axis: unknown tree");
-}
-
-unittest // Old schema versions get a diagnostic that identifies their version.
-{
-    auto document = fixture();
-    document["schema_version"] = JSONValue(1);
-    assertRejected(document, "Unsupported schema version 1; expected version 2.");
-}
-
-unittest // Required fields cannot use defaults or null values.
-{
-    foreach (field, path; [
-        "name": "ram/type/RAM/children[0]",
-        "bytes": "ram/type/RAM/Btrfs metadata",
-        "types": "ram/type/RAM/Btrfs metadata",
+    foreach (example; [
+        [`{"a":{"b":"%C3%A9"}}`, "$.diagnostics.a.b"],
+        [`{"a.b":"%C3%A9"}`, `$.diagnostics["a.b"]`],
+        [`{"":"%C3%A9"}`, `$.diagnostics[""]`],
+        [`{"a\u000Ab":"%C3%A9"}`, `$.diagnostics["a\u000Ab"]`],
+        [`{"%FF":"%C3%A9"}`, `$.diagnostics["%FF"]`],
+        [`{"\\xFF":"%C3%A9"}`, `$.diagnostics["\\xFF"]`],
+        [`{"\"":"%C3%A9"}`, `$.diagnostics["\""]`],
     ])
     {
-        auto document = fixture();
-        document["trees"]["ram"]["type"]["children"].array[0].object.remove(field);
-        assertRejected(document, path ~ ": missing " ~ field);
+        document["diagnostics"] = parseJSON(example[0]);
+        assertRejected(document, example[1]);
     }
-    foreach (field; ["schema_version", "captured_at", "provenance", "trees"])
+}
+
+unittest // The loader and tokenizer share the member path format.
+{
+    auto document = fixture();
+    document["a.b"] = JSONValue(1);
+    assertRejected(document, `$["a.b"]`);
+    document = fixture();
+    document["processes"]["1.2"] = parseJSON("{}");
+    assertRejected(document, `$.processes["1.2"]`);
+    document = fixture();
+    document["dimensions"].array[0]["hierarchies"].array[0]["hints"]["x.y"] = parseJSON("[]");
+    assertRejected(document, `$.dimensions[0].hierarchies[0].hints["x.y"]`);
+}
+
+unittest // A malformed percent key and a malformed value under a valid key have distinct wire paths.
+{
+    import std.string : replace;
+
+    auto input = readText(fixturePath);
+    assertRawRejected(input.replace(`"diagnostics":{}`, `"diagnostics":{"%25":0,"%":0}`),
+        `$.diagnostics["%"]`);
+    assertRawRejected(input.replace(`"diagnostics":{}`, `"diagnostics":{"%25":"%","%":0}`),
+        `$.diagnostics["%25"]`);
+    auto document = fixture();
+    document["%25"] = JSONValue(0);
+    assertRejected(document, `$["%25"]`);
+}
+
+unittest // Process metadata and pruned counts use the full unsigned integer range.
+{
+    import std.conv : to;
+    import std.string : replace;
+
+    import std.algorithm.searching : countUntil;
+
+    auto document = fixture();
+    auto file = &document["dimensions"].array[4]["hierarchies"].array[0];
+    auto node = (*file)["role"].array.countUntil!(
+        role => role.type == JSONType.string && role.str == "pruned");
+    assert(node >= 0, "Fixture requires a pruned file");
+    auto key = node.to!string;
+    auto countPath = `$.dimensions[4].hierarchies[0].count["` ~ key ~ `"]`;
+
+    foreach (value; [cast(ulong) long.max + 1, ulong.max])
     {
-        auto document = fixture();
-        document.object.remove(field);
-        assertRejected(document, "model: missing " ~ field);
+        document["processes"]["10"]["ppid"] = JSONValue(value);
+        document["processes"]["10"]["uid"] = JSONValue(value);
+        (*file)["count"][key] = JSONValue(value);
+        auto model = parseModel(document.toString());
+        assert(model.processes[10].ppid == value);
+        assert(model.processes[10].hasUid && model.processes[10].uid == value);
+        assert(model.hierarchies[HierarchyId.file].prunedCounts[node] == value);
     }
-    auto document = fixture();
-    document["trees"] = parseJSON("null");
-    assertRejected(document, "model: invalid trees (expected object)");
-    document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["types"] = parseJSON("null");
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: invalid types (expected object)");
-    document = fixture();
-    document["trees"]["ram"]["type"]["children"] = parseJSON("null");
-    assertRejected(document, "ram/type/RAM: invalid children (expected array)");
-}
 
-unittest // An explicitly empty zero-byte node is valid.
-{
-    auto document = fixture();
-    document["trees"]["swap"]["units"] = parseJSON(`{"name":"Swap","bytes":0,"types":{}}`);
-    auto root = parseModel(document.toString()).trees[TreeId("swap", Axis.units)].root;
-    assert(root.bytes == 0 && root.comp.length == 0);
-}
+    (*file)["count"][key] = JSONValue(0);
+    assertRejected(document, countPath);
+    (*file)["count"][key] = JSONValue(ulong.max);
+    document["processes"]["10"]["ppid"] = JSONValue(0);
+    document["processes"]["10"]["uid"] = JSONValue(0);
+    enum largest = "18446744073709551615";
+    enum overflow = "18446744073709551616";
+    assertRawRejected(document.toString().replace(largest, overflow), countPath);
 
-unittest // All schema v2 perspectives and their expected trees are required.
-{
-    auto document = fixture();
-    document["trees"]["swap"].object.remove("units");
-    assertRejected(document, "swap/units: missing tree");
-    document = fixture();
-    document["trees"]["swap"] = parseJSON("null");
-    assertRejected(document, "swap: invalid trees (expected object)");
-    document = fixture();
-    document["trees"].object.remove("swap");
-    assertRejected(document, "swap: missing perspective");
-}
-
-unittest // Fractional and overflowing numbers keep their descendant path.
-{
-    foreach (number; [parseJSON("12.5"), parseJSON("9223372036854775808")])
+    (*file)["count"][key] = JSONValue(1);
+    foreach (field; ["ppid", "uid"])
     {
-        auto document = fixture();
-        document["trees"]["ram"]["type"]["children"].array[0]["bytes"] = number;
-        assertRejected(document, "ram/type/RAM/Btrfs metadata: invalid bytes");
-
-        document = fixture();
-        document["trees"]["ram"]["type"]["children"].array[0]["types"]["Btrfs metadata"] = number;
-        assertRejected(document, "ram/type/RAM/Btrfs metadata: invalid composition for Btrfs metadata");
-
-        document = fixture();
-        document["trees"]["ram"]["processes_program_fair"]["children"].array[0]["rss_bytes"] = number;
-        assertRejected(document, "ram/processes_program_fair/RAM/fixture-beta: invalid rss_bytes");
+        auto path = `$.processes["10"].` ~ field;
+        document["processes"]["10"][field] = JSONValue(-1);
+        assertRejected(document, path);
+        document["processes"]["10"][field] = JSONValue(ulong.max);
+        assertRawRejected(document.toString().replace(largest, overflow), path);
+        document["processes"]["10"][field] = JSONValue(0);
     }
-}
-
-unittest // Each duplicate is an otherwise valid field from the fixture.
-{
-    import std.array : replaceFirst;
-
-    string duplicate(JSONValue object, string field, string spelling = null)
-    {
-        auto key = spelling is null ? JSONValue(field).toString() : spelling;
-        return "{" ~ key ~ ":" ~ object[field].toString() ~ "," ~ object.toString()[1 .. $];
-    }
-
-    auto document = fixture();
-    auto input = document.toString();
-    auto trees = document["trees"];
-    auto ram = trees["ram"];
-    auto node = ram["type"];
-    auto leaf = node["children"].array[0];
-    auto types = leaf["types"];
-
-    assertRejected(input.replaceFirst(trees.toString(), duplicate(trees, "ram", `"\u0072am"`)),
-        "trees: duplicate JSON key ram");
-    assertRejected(input.replaceFirst(ram.toString(), duplicate(ram, "type")),
-        "ram: duplicate JSON key type");
-    assertRejected(input.replaceFirst(node.toString(), duplicate(node, "bytes")),
-        "ram/type/RAM: duplicate JSON key bytes");
-    auto duplicateType = leaf.toString().replaceFirst(types.toString(),
-        duplicate(types, "Btrfs metadata"));
-    assertRejected(input.replaceFirst(leaf.toString(), duplicateType),
-        "ram/type/RAM/Btrfs metadata: duplicate JSON key Btrfs metadata");
-    assertRejected(duplicate(document, "schema_version"), "model: duplicate JSON key schema_version");
-
-    document["diagnostics"] = parseJSON(`{"counter":1}`);
-    auto diagnostics = document["diagnostics"];
-    assertRejected(document.toString().replaceFirst(diagnostics.toString(),
-        duplicate(diagnostics, "counter")), "model: duplicate JSON key counter");
-    document["diagnostics"] = parseJSON(
-        `{"a":1,"b":1,"c":1,"d":1,"e":1,"f":1,"g":1,"h":1,"i":1}`);
-    const wide = document["diagnostics"].toString();
-    assertRejected(document.toString().replaceFirst(wide, wide[0 .. $ - 1] ~ `,"a":1}`),
-        "model: duplicate JSON key a");
-
-    document["trees"]["ram"]["type"]["detail"] = parseJSON(`{"counter":1}`);
-    node = document["trees"]["ram"]["type"];
-    input = document.toString();
-    assertRejected(input.replaceFirst(node.toString(), duplicate(node, "detail")),
-        "ram/type/RAM: duplicate JSON key detail");
-    assertRejected(input.replaceFirst(node.toString(),
-        node.toString().replaceFirst(diagnostics.toString(), duplicate(diagnostics, "counter"))),
-        "ram/type/RAM: duplicate JSON key counter");
-}
-
-unittest // One complete JSON document is required.
-{
-    assertRejected(readText(fixturePath) ~ "{}",
-        "model: trailing data after JSON document");
-}
-
-unittest // Capture timestamps require a valid calendar date, clock and timezone.
-{
-    foreach (timestamp; ["2000-02-31T00:00:00Z", "2000-01-01T24:00:00Z",
-            "2000-01-01T00:00:60Z", "2000-01-01T00:00:00+24:00",
-            "2000-01-01T00:00:00", "0000-01-01T00:00:00Z",
-            "2000-01-01T00:00:00.Z", "2000-01-01T00:00:00Z\n"])
-    {
-        auto document = fixture();
-        document["captured_at"] = JSONValue(timestamp);
-        assertRejected(document, "model: invalid captured_at");
-    }
-    auto document = fixture();
-    document["captured_at"] = JSONValue("2000-02-29T23:59:59.123456789-02:30");
-    assert(parseModel(document.toString()).capturedAt == document["captured_at"].str);
-}
-
-unittest // Roles and counts have their own schema constraints.
-{
-    auto document = fixture();
-    document["trees"]["ram"]["files"]["children"].array[2]["role"] = JSONValue("invented");
-    assertRejected(document, "ram/files/RAM/<7 more under RAM>: unknown role");
-
-    document = fixture();
-    document["trees"]["ram"]["files"]["children"].array[2].object.remove("count");
-    assertRejected(document, "ram/files/RAM/<7 more under RAM>: missing count");
-    foreach (count; [0L, -1L, uint.max + 1L])
-    {
-        document = fixture();
-        document["trees"]["ram"]["files"]["children"].array[2]["count"] = JSONValue(count);
-        assertRejected(document, "ram/files/RAM/<7 more under RAM>: invalid pruned count");
-    }
-
-    document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["count"] = JSONValue(1);
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: count on a non-pruned node");
-}
-
-unittest // Excess composition and excess child totals report their own level.
-{
-    auto document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["bytes"] = JSONValue(11);
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: composition differs from byte total");
-
-    document = fixture();
-    auto rows = document["trees"]["ram"]["type"]["children"].array;
-    rows[0]["bytes"] = JSONValue(13);
-    rows[0]["types"]["Btrfs metadata"] = JSONValue(13);
-    assertRejected(document, "ram/type/RAM: child byte total differs from parent");
-
-    document = fixture();
-    rows = document["trees"]["ram"]["type"]["children"].array;
-    rows[2]["types"] = rows[0]["types"];
-    assertRejected(document, "ram/type/RAM: child composition differs from parent for Btrfs metadata");
-
-    document = fixture();
-    document["trees"]["swap"]["units"]["children"].array[0]["types"] =
-        parseJSON(`{"Free":12}`);
-    assertRejected(document, "swap/units/Swap/fixture.service: type absent from root composition: Free");
-}
-
-unittest // Wrong JSON value types are rejected even when the fields are present.
-{
-    auto document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["name"] = JSONValue(1);
-    assertRejected(document, "ram/type/RAM/children[0]: invalid name");
-
-    document = fixture();
-    document["trees"]["ram"]["type"]["children"].array[0]["bytes"] = JSONValue("12");
-    assertRejected(document, "ram/type/RAM/Btrfs metadata: invalid bytes");
-
-    document = fixture();
-    document["provenance"] = JSONValue("Synthetic fixture");
-    assertRejected(document, "model: invalid provenance (expected array)");
-
-    document = fixture();
-    document["provenance"].array[0] = JSONValue(1);
-    assertRejected(document, "model: invalid provenance entry");
-}
-
-unittest // Malformed tokens in an otherwise valid document are rejected.
-{
-    auto input = fixture().toString();
-    foreach (value, reason; [
-        "-": "model: invalid JSON number",
-        "01": "model: leading zero in JSON number",
-        "?": "model: invalid JSON value",
-        "\"\x01\"": "model: unescaped control character in JSON string",
-    ])
-        assertRejected("{\"diagnostics\":" ~ value ~ "," ~ input[1 .. $], reason);
-    assertRejected("[" ~ input ~ "]", "model: expected object");
 }

@@ -1,6 +1,6 @@
 module ncmu.view.bars;
 
-import ncmu.model.model : TypeInfo;
+import ncmu.model.v2 : TypeInfo;
 import ncmu.model.palette : Color, MUTED, PARENT_SPAN, SELECTED_PARENT_SPAN, SELECTED_TRACK, TRACK;
 
 struct BarCell

@@ -1,6 +1,6 @@
 module ncmu.model.palette;
 
-import ncmu.model.model : TypeInfo;
+import ncmu.model.v2 : TypeInfo;
 
 struct Color
 {

@@ -13,6 +13,7 @@
         fileset = pkgs.lib.fileset.unions [
           ./source ./dub.sdl ./dub-lock.json ./dub.selections.json
           ./tests/fixtures/model.json
+          ./tests/fixtures/model-v2.json
         ];
       };
       dubLock = ./dub-lock.json;
@@ -46,7 +47,7 @@
         nativeBuildInputs = [ python pkgs.gzip ];
         TERMINFO = "${pkgs.ncurses}/share/terminfo";
       } ''
-        gzip -n -c ${./tests/fixtures/model.json} > model.json.gz
+        gzip -n -c ${./tests/fixtures/model-v2.json} > model.json.gz
         python ${./tests/pty_smoke.py} ${ncmu}/bin/ncmu model.json.gz
         touch "$out"
       '';

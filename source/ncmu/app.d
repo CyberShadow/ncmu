@@ -3,7 +3,7 @@ module ncmu.app;
 import core.time : MonoTime;
 import std.algorithm : clamp, min;
 import deimos.ncurses;
-import ncmu.model.model : Axis, Model;
+import ncmu.model.v2 : Axis, Model;
 import ncmu.ui.render : Geometry, helpScrollLimit, render;
 import ncmu.ui.terminal : ColorMode, Terminal, resizeKey;
 import ncmu.view.layout : Row;

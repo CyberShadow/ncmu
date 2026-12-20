@@ -1,6 +1,6 @@
 module ncmu.view.layout;
 
-import ncmu.model.model : Node;
+import ncmu.model.v2 : Node;
 
 enum Marker { leaf, collapsed, expanded }
 enum IntervalMode { tile, leftAlign }
@@ -907,12 +907,12 @@ unittest
     import std.array : array;
     import std.file : readText;
     import std.json : JSONValue, parseJSON;
-    import ncmu.model.json : parseModel;
-    import ncmu.model.model : Axis, TreeId;
+    import ncmu.model.json_v2 : parseModel;
+    import ncmu.model.v2 : Axis, TreeId;
     import ncmu.model.palette : MUTED, TRACK;
     import ncmu.view.bars : BarCell, renderRuns, rssRuns;
 
-    auto document = parseJSON(readText("tests/fixtures/model.json"));
+    auto document = parseJSON(readText("tests/fixtures/model-v2.json"));
     document["trees"]["ram"]["processes_ppid_fair"] = parseJSON(`{
         "name": "root", "bytes": 3, "types": {"Kernel": 3}, "rss_bytes": 4,
         "children": [{
@@ -959,10 +959,10 @@ unittest
 unittest
 {
     import std.file : readText;
-    import ncmu.model.json : parseModel;
-    import ncmu.model.model : Accounting, Axis, Grouping, TreeId;
+    import ncmu.model.json_v2 : parseModel;
+    import ncmu.model.v2 : Accounting, Axis, Grouping, TreeId;
 
-    auto model = parseModel(readText("tests/fixtures/model.json"));
+    auto model = parseModel(readText("tests/fixtures/model-v2.json"));
     auto root = model.trees[TreeId("ram", Axis.type, Grouping.parentTree, Accounting.fair)].root;
     auto first = autoLayout(root, 4, 50);
     auto second = autoLayout(root, 4, 50);

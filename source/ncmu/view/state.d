@@ -2,7 +2,7 @@ module ncmu.view.state;
 
 import std.algorithm : clamp, endsWith, max, min;
 import std.string : lastIndexOf;
-import ncmu.model.model : Accounting, Axis, Grouping, Model, Tree, TreeId;
+import ncmu.model.v2 : Accounting, Axis, Grouping, Model, Tree, TreeId;
 import ncmu.view.layout : Expansion, Marker, Measure, Row, autoExpand, byteMeasure, flatten, moreSuffix, rssMeasure;
 
 enum Navigate { up, down, pageUp, pageDown, first, last, toggle, right, enter, left, back }

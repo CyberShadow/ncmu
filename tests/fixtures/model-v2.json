@@ -1,0 +1,3872 @@
+{
+ "schema_version": 2,
+ "captured_at": "2000-01-01T00:00:00Z",
+ "provenance": [
+  "Synthetic fixture"
+ ],
+ "trees": {
+  "ram": {
+   "type": {
+    "name": "RAM",
+    "bytes": 6192,
+    "types": {
+     "Btrfs metadata": 1612,
+     "Cached files": 400,
+     "Compressed swap (zswap)": 12,
+     "Free": 4096,
+     "In-memory files (tmpfs, shm)": 12,
+     "Kernel": 12,
+     "Process memory (anonymous)": 12,
+     "Reserved at boot": 12,
+     "Unexplained": 12,
+     "Unresolved cache": 12
+    },
+    "children": [
+     {
+      "name": "Btrfs metadata",
+      "bytes": 12,
+      "types": {
+       "Btrfs metadata": 12
+      }
+     },
+     {
+      "name": "Cached files",
+      "bytes": 2000,
+      "types": {
+       "Btrfs metadata": 1600,
+       "Cached files": 400
+      },
+      "children": [
+       {
+        "name": "fixture filesystem",
+        "bytes": 2000,
+        "types": {
+         "Btrfs metadata": 1600,
+         "Cached files": 400
+        },
+        "children": [
+         {
+          "name": "Btrfs metadata",
+          "bytes": 1600,
+          "types": {
+           "Btrfs metadata": 1600
+          }
+         },
+         {
+          "name": "File data",
+          "bytes": 400,
+          "types": {
+           "Cached files": 400
+          },
+          "children": [
+           {
+            "name": "fixture extent 000",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 001",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 002",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 003",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 004",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 005",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 006",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 007",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 008",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 009",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 010",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 011",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 012",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 013",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 014",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 015",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 016",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 017",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 018",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 019",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 020",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 021",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 022",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 023",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 024",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 025",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 026",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 027",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 028",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 029",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 030",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 031",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 032",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 033",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 034",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 035",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 036",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 037",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 038",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 039",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 040",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 041",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 042",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 043",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 044",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 045",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 046",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 047",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 048",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 049",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 050",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 051",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 052",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 053",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 054",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 055",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 056",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 057",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 058",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 059",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 060",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 061",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 062",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 063",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 064",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 065",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 066",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 067",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 068",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 069",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 070",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 071",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 072",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 073",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 074",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 075",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 076",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 077",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 078",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 079",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 080",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 081",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 082",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 083",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 084",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 085",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 086",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 087",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 088",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 089",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 090",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 091",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 092",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 093",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 094",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 095",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 096",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 097",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 098",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           },
+           {
+            "name": "fixture extent 099",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            }
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "name": "Compressed swap (zswap)",
+      "bytes": 12,
+      "types": {
+       "Compressed swap (zswap)": 12
+      }
+     },
+     {
+      "name": "Free",
+      "bytes": 4096,
+      "types": {
+       "Free": 4096
+      }
+     },
+     {
+      "name": "In-memory files (tmpfs, shm)",
+      "bytes": 12,
+      "types": {
+       "In-memory files (tmpfs, shm)": 12
+      }
+     },
+     {
+      "name": "Kernel",
+      "bytes": 12,
+      "types": {
+       "Kernel": 12
+      }
+     },
+     {
+      "name": "Process memory (anonymous)",
+      "bytes": 12,
+      "types": {
+       "Process memory (anonymous)": 12
+      }
+     },
+     {
+      "name": "Reserved at boot",
+      "bytes": 12,
+      "types": {
+       "Reserved at boot": 12
+      }
+     },
+     {
+      "name": "Unexplained",
+      "bytes": 12,
+      "types": {
+       "Unexplained": 12
+      }
+     },
+     {
+      "name": "Unresolved cache",
+      "bytes": 12,
+      "types": {
+       "Unresolved cache": 12
+      }
+     }
+    ]
+   },
+   "units": {
+    "name": "RAM",
+    "bytes": 36,
+    "types": {
+     "Btrfs metadata": 36
+    },
+    "children": [
+     {
+      "name": "fixture.service",
+      "bytes": 12,
+      "types": {
+       "Btrfs metadata": 12
+      }
+     },
+     {
+      "name": "fixture-main.service",
+      "bytes": 24,
+      "types": {
+       "Btrfs metadata": 24
+      }
+     }
+    ]
+   },
+   "files": {
+    "name": "RAM",
+    "bytes": 480,
+    "types": {
+     "Cached files": 461,
+     "Unresolved cache": 5,
+     "Free": 8,
+     "Btrfs metadata": 6
+    },
+    "children": [
+     {
+      "name": "many files",
+      "bytes": 450,
+      "types": {
+       "Cached files": 450
+      },
+      "children": [
+       {
+        "name": "file-299",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-298",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-297",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-296",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-295",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-294",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-293",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-292",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-291",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-290",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-289",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-288",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-287",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-286",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-285",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-284",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-283",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-282",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-281",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-280",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-279",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-278",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-277",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-276",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-275",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-274",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-273",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-272",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-271",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-270",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-269",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-268",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-267",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-266",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-265",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-264",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-263",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-262",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-261",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-260",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-259",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-258",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-257",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-256",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-255",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-254",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-253",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-252",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-251",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-250",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-249",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-248",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-247",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-246",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-245",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-244",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-243",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-242",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-241",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-240",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-239",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-238",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-237",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-236",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-235",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-234",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-233",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-232",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-231",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-230",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-229",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-228",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-227",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-226",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-225",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-224",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-223",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-222",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-221",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-220",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-219",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-218",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-217",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-216",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-215",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-214",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-213",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-212",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-211",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-210",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-209",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-208",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-207",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-206",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-205",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-204",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-203",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-202",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-201",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-200",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-199",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-198",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-197",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-196",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-195",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-194",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-193",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-192",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-191",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-190",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-189",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-188",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-187",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-186",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-185",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-184",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-183",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-182",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-181",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-180",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-179",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-178",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-177",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-176",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-175",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-174",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-173",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-172",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-171",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-170",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-169",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-168",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-167",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-166",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-165",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-164",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-163",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-162",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-161",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-160",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-159",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-158",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-157",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-156",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-155",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-154",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-153",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-152",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-151",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-150",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-149",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-148",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-147",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-146",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-145",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-144",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-143",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-142",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-141",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-140",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-139",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-138",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-137",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-136",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-135",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-134",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-133",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-132",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-131",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-130",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-129",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-128",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-127",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-126",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-125",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-124",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-123",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-122",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-121",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-120",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-119",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-118",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-117",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-116",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-115",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-114",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-113",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-112",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-111",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-110",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-109",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-108",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-107",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-106",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-105",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-104",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-103",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-102",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-101",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-100",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-099",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-098",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-097",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-096",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-095",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-094",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-093",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-092",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-091",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-090",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-089",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-088",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-087",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-086",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-085",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-084",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-083",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-082",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-081",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-080",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-079",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-078",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-077",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-076",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-075",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-074",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-073",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-072",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-071",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-070",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-069",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-068",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-067",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-066",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-065",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-064",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-063",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-062",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-061",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-060",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-059",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-058",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-057",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-056",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-055",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-054",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-053",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-052",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-051",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-050",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-049",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-048",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-047",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-046",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-045",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-044",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-043",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-042",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-041",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-040",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-039",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-038",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-037",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-036",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-035",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-034",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-033",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-032",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-031",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-030",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-029",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-028",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-027",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-026",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-025",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-024",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-023",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-022",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-021",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-020",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-019",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-018",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-017",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-016",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-015",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-014",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-013",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-012",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-011",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-010",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-009",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-008",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-007",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-006",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-005",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-004",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-003",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-002",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       },
+       {
+        "name": "file-001",
+        "bytes": 2,
+        "types": {
+         "Cached files": 2
+        }
+       },
+       {
+        "name": "file-000",
+        "bytes": 1,
+        "types": {
+         "Cached files": 1
+        }
+       }
+      ]
+     },
+     {
+      "name": "unresolved paths",
+      "bytes": 5,
+      "types": {
+       "Unresolved cache": 5
+      },
+      "children": [
+       {
+        "name": "unknown inode",
+        "bytes": 5,
+        "types": {
+         "Unresolved cache": 5
+        }
+       }
+      ],
+      "role": "remainder"
+     },
+     {
+      "name": "<7 more under RAM>",
+      "bytes": 7,
+      "types": {
+       "Cached files": 7
+      },
+      "role": "pruned",
+      "count": 7
+     },
+     {
+      "name": "<not file memory>",
+      "bytes": 8,
+      "types": {
+       "Free": 8
+      },
+      "role": "outside"
+     },
+     {
+      "name": "metadata",
+      "bytes": 6,
+      "types": {
+       "Btrfs metadata": 6
+      }
+     },
+     {
+      "name": "level-00",
+      "bytes": 4,
+      "types": {
+       "Cached files": 4
+      },
+      "children": [
+       {
+        "name": "level-01",
+        "bytes": 4,
+        "types": {
+         "Cached files": 4
+        },
+        "children": [
+         {
+          "name": "level-02",
+          "bytes": 4,
+          "types": {
+           "Cached files": 4
+          },
+          "children": [
+           {
+            "name": "level-03",
+            "bytes": 4,
+            "types": {
+             "Cached files": 4
+            },
+            "children": [
+             {
+              "name": "level-04",
+              "bytes": 4,
+              "types": {
+               "Cached files": 4
+              },
+              "children": [
+               {
+                "name": "level-05",
+                "bytes": 4,
+                "types": {
+                 "Cached files": 4
+                },
+                "children": [
+                 {
+                  "name": "level-06",
+                  "bytes": 4,
+                  "types": {
+                   "Cached files": 4
+                  },
+                  "children": [
+                   {
+                    "name": "level-07",
+                    "bytes": 4,
+                    "types": {
+                     "Cached files": 4
+                    },
+                    "children": [
+                     {
+                      "name": "level-08",
+                      "bytes": 4,
+                      "types": {
+                       "Cached files": 4
+                      },
+                      "children": [
+                       {
+                        "name": "level-09",
+                        "bytes": 4,
+                        "types": {
+                         "Cached files": 4
+                        },
+                        "children": [
+                         {
+                          "name": "level-10",
+                          "bytes": 4,
+                          "types": {
+                           "Cached files": 4
+                          },
+                          "children": [
+                           {
+                            "name": "level-11",
+                            "bytes": 4,
+                            "types": {
+                             "Cached files": 4
+                            },
+                            "children": [
+                             {
+                              "name": "level-12",
+                              "bytes": 4,
+                              "types": {
+                               "Cached files": 4
+                              },
+                              "children": [
+                               {
+                                "name": "level-13",
+                                "bytes": 4,
+                                "types": {
+                                 "Cached files": 4
+                                },
+                                "children": [
+                                 {
+                                  "name": "level-14",
+                                  "bytes": 4,
+                                  "types": {
+                                   "Cached files": 4
+                                  },
+                                  "children": [
+                                   {
+                                    "name": "level-15",
+                                    "bytes": 4,
+                                    "types": {
+                                     "Cached files": 4
+                                    },
+                                    "children": [
+                                     {
+                                      "name": "level-16",
+                                      "bytes": 4,
+                                      "types": {
+                                       "Cached files": 4
+                                      },
+                                      "children": [
+                                       {
+                                        "name": "level-17",
+                                        "bytes": 4,
+                                        "types": {
+                                         "Cached files": 4
+                                        },
+                                        "children": [
+                                         {
+                                          "name": "level-18",
+                                          "bytes": 4,
+                                          "types": {
+                                           "Cached files": 4
+                                          },
+                                          "children": [
+                                           {
+                                            "name": "level-19",
+                                            "bytes": 4,
+                                            "types": {
+                                             "Cached files": 4
+                                            },
+                                            "children": [
+                                             {
+                                              "name": "level-20",
+                                              "bytes": 4,
+                                              "types": {
+                                               "Cached files": 4
+                                              },
+                                              "children": [
+                                               {
+                                                "name": "level-21",
+                                                "bytes": 4,
+                                                "types": {
+                                                 "Cached files": 4
+                                                },
+                                                "children": [
+                                                 {
+                                                  "name": "level-22",
+                                                  "bytes": 4,
+                                                  "types": {
+                                                   "Cached files": 4
+                                                  },
+                                                  "children": [
+                                                   {
+                                                    "name": "level-23",
+                                                    "bytes": 4,
+                                                    "types": {
+                                                     "Cached files": 4
+                                                    },
+                                                    "children": [
+                                                     {
+                                                      "name": "終点\u0001",
+                                                      "bytes": 4,
+                                                      "types": {
+                                                       "Cached files": 4
+                                                      }
+                                                     }
+                                                    ]
+                                                   }
+                                                  ]
+                                                 }
+                                                ]
+                                               }
+                                              ]
+                                             }
+                                            ]
+                                           }
+                                          ]
+                                         }
+                                        ]
+                                       }
+                                      ]
+                                     }
+                                    ]
+                                   }
+                                  ]
+                                 }
+                                ]
+                               }
+                              ]
+                             }
+                            ]
+                           }
+                          ]
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    ]
+                   }
+                  ]
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "processes_program_fair": {
+    "name": "RAM",
+    "bytes": 30,
+    "types": {
+     "Btrfs metadata": 24,
+     "Unresolved cache": 6
+    },
+    "children": [
+     {
+      "name": "fixture-beta",
+      "bytes": 4,
+      "types": {
+       "Btrfs metadata": 4
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha",
+      "bytes": 9,
+      "types": {
+       "Btrfs metadata": 9
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Btrfs metadata": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 10,
+      "types": {
+       "Btrfs metadata": 10
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Unresolved cache": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   },
+   "processes_program_represented": {
+    "name": "RAM",
+    "bytes": 30,
+    "types": {
+     "Btrfs metadata": 24,
+     "Unresolved cache": 6
+    },
+    "children": [
+     {
+      "name": "fixture-beta",
+      "bytes": 5,
+      "types": {
+       "Btrfs metadata": 5
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha",
+      "bytes": 10,
+      "types": {
+       "Btrfs metadata": 10
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Btrfs metadata": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 8,
+      "types": {
+       "Btrfs metadata": 8
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Unresolved cache": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   },
+   "processes_program_exclusive": {
+    "name": "RAM",
+    "bytes": 30,
+    "types": {
+     "Btrfs metadata": 24,
+     "Unresolved cache": 6
+    },
+    "children": [
+     {
+      "name": "fixture-beta",
+      "bytes": 3,
+      "types": {
+       "Btrfs metadata": 3
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha",
+      "bytes": 7,
+      "types": {
+       "Btrfs metadata": 7
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Btrfs metadata": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 13,
+      "types": {
+       "Btrfs metadata": 13
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Unresolved cache": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   },
+   "processes_ppid_fair": {
+    "name": "RAM",
+    "bytes": 30,
+    "types": {
+     "Btrfs metadata": 24,
+     "Unresolved cache": 6
+    },
+    "children": [
+     {
+      "name": "fixture-beta (102)",
+      "bytes": 4,
+      "types": {
+       "Btrfs metadata": 4
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha (101)",
+      "bytes": 9,
+      "types": {
+       "Btrfs metadata": 9
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Btrfs metadata": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 10,
+      "types": {
+       "Btrfs metadata": 10
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Unresolved cache": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   },
+   "processes_ppid_represented": {
+    "name": "RAM",
+    "bytes": 30,
+    "types": {
+     "Btrfs metadata": 24,
+     "Unresolved cache": 6
+    },
+    "children": [
+     {
+      "name": "fixture-beta (102)",
+      "bytes": 5,
+      "types": {
+       "Btrfs metadata": 5
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha (101)",
+      "bytes": 10,
+      "types": {
+       "Btrfs metadata": 10
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Btrfs metadata": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 8,
+      "types": {
+       "Btrfs metadata": 8
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Unresolved cache": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   },
+   "processes_ppid_exclusive": {
+    "name": "RAM",
+    "bytes": 30,
+    "types": {
+     "Btrfs metadata": 24,
+     "Unresolved cache": 6
+    },
+    "children": [
+     {
+      "name": "fixture-beta (102)",
+      "bytes": 3,
+      "types": {
+       "Btrfs metadata": 3
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha (101)",
+      "bytes": 7,
+      "types": {
+       "Btrfs metadata": 7
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Btrfs metadata": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 13,
+      "types": {
+       "Btrfs metadata": 13
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Unresolved cache": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   }
+  },
+  "swap": {
+   "type": {
+    "name": "Swap",
+    "bytes": 48,
+    "types": {
+     "Compressed in RAM (logical)": 12,
+     "Observed swap entries": 12,
+     "On swap device": 12,
+     "Swap": 12
+    },
+    "children": [
+     {
+      "name": "Compressed in RAM (logical)",
+      "bytes": 12,
+      "types": {
+       "Compressed in RAM (logical)": 12
+      }
+     },
+     {
+      "name": "Observed swap entries",
+      "bytes": 12,
+      "types": {
+       "Observed swap entries": 12
+      }
+     },
+     {
+      "name": "On swap device",
+      "bytes": 12,
+      "types": {
+       "On swap device": 12
+      }
+     },
+     {
+      "name": "Swap",
+      "bytes": 12,
+      "types": {
+       "Swap": 12
+      }
+     }
+    ]
+   },
+   "units": {
+    "name": "Swap",
+    "bytes": 36,
+    "types": {
+     "Compressed in RAM (logical)": 36
+    },
+    "children": [
+     {
+      "name": "fixture.service",
+      "bytes": 12,
+      "types": {
+       "Compressed in RAM (logical)": 12
+      }
+     },
+     {
+      "name": "fixture-main.service",
+      "bytes": 24,
+      "types": {
+       "Compressed in RAM (logical)": 24
+      }
+     }
+    ]
+   },
+   "files": {
+    "name": "Swap",
+    "bytes": 3,
+    "types": {
+     "Swap": 3
+    },
+    "children": [
+     {
+      "name": "fixture.txt",
+      "bytes": 3,
+      "types": {
+       "Swap": 3
+      }
+     }
+    ]
+   },
+   "processes_program_fair": {
+    "name": "Swap",
+    "bytes": 30,
+    "types": {
+     "Compressed in RAM (logical)": 24,
+     "Swap": 6
+    },
+    "children": [
+     {
+      "name": "fixture-beta",
+      "bytes": 4,
+      "types": {
+       "Compressed in RAM (logical)": 4
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha",
+      "bytes": 9,
+      "types": {
+       "Compressed in RAM (logical)": 9
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Compressed in RAM (logical)": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 10,
+      "types": {
+       "Compressed in RAM (logical)": 10
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Swap": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   },
+   "processes_ppid_fair": {
+    "name": "Swap",
+    "bytes": 30,
+    "types": {
+     "Compressed in RAM (logical)": 24,
+     "Swap": 6
+    },
+    "children": [
+     {
+      "name": "fixture-beta (102)",
+      "bytes": 4,
+      "types": {
+       "Compressed in RAM (logical)": 4
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha (101)",
+      "bytes": 9,
+      "types": {
+       "Compressed in RAM (logical)": 9
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Compressed in RAM (logical)": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 10,
+      "types": {
+       "Compressed in RAM (logical)": 10
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Swap": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   }
+  },
+  "dirty": {
+   "type": {
+    "name": "Dirty",
+    "bytes": 12,
+    "types": {
+     "Cached files": 12
+    },
+    "children": [
+     {
+      "name": "Cached files",
+      "bytes": 12,
+      "types": {
+       "Cached files": 12
+      }
+     }
+    ]
+   },
+   "units": {
+    "name": "Dirty",
+    "bytes": 36,
+    "types": {
+     "Cached files": 36
+    },
+    "children": [
+     {
+      "name": "fixture.service",
+      "bytes": 12,
+      "types": {
+       "Cached files": 12
+      }
+     },
+     {
+      "name": "fixture-main.service",
+      "bytes": 24,
+      "types": {
+       "Cached files": 24
+      }
+     }
+    ]
+   },
+   "files": {
+    "name": "Dirty",
+    "bytes": 3,
+    "types": {
+     "Cached files": 3
+    },
+    "children": [
+     {
+      "name": "fixture.txt",
+      "bytes": 3,
+      "types": {
+       "Cached files": 3
+      }
+     }
+    ]
+   },
+   "processes_program_fair": {
+    "name": "Dirty",
+    "bytes": 30,
+    "types": {
+     "Cached files": 30
+    },
+    "children": [
+     {
+      "name": "fixture-beta",
+      "bytes": 4,
+      "types": {
+       "Cached files": 4
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha",
+      "bytes": 9,
+      "types": {
+       "Cached files": 9
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Cached files": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 10,
+      "types": {
+       "Cached files": 10
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Cached files": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   },
+   "processes_ppid_fair": {
+    "name": "Dirty",
+    "bytes": 30,
+    "types": {
+     "Cached files": 30
+    },
+    "children": [
+     {
+      "name": "fixture-beta (102)",
+      "bytes": 4,
+      "types": {
+       "Cached files": 4
+      },
+      "rss_bytes": 28
+     },
+     {
+      "name": "fixture-alpha (101)",
+      "bytes": 9,
+      "types": {
+       "Cached files": 9
+      },
+      "rss_bytes": 17
+     },
+     {
+      "name": "fixture-zero-rss",
+      "bytes": 1,
+      "types": {
+       "Cached files": 1
+      }
+     },
+     {
+      "name": "<unattributed>",
+      "bytes": 10,
+      "types": {
+       "Cached files": 10
+      },
+      "role": "remainder"
+     },
+     {
+      "name": "<not used by any process>",
+      "bytes": 6,
+      "types": {
+       "Cached files": 6
+      },
+      "role": "outside"
+     }
+    ],
+    "rss_bytes": 45
+   }
+  }
+ }
+}

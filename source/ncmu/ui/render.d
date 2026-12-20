@@ -6,7 +6,7 @@ import std.range : walkLength;
 import std.string : join, replace, splitLines, wrap;
 import std.utf : byDchar;
 
-import ncmu.model.model : Accounting, Axis, Model, Node, Role, Tree, TreeId, TypeInfo, perspectiveLabel;
+import ncmu.model.v2 : Accounting, Axis, Model, Node, Role, Tree, TreeId, TypeInfo, perspectiveLabel;
 import ncmu.model.palette;
 import ncmu.ui.cells : Attr, Cell, CellBuffer;
 import ncmu.view.bars : alignedRuns, renderRuns, rssRuns;

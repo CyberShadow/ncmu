@@ -5,7 +5,7 @@ import std.array : appender;
 import std.conv : to;
 import std.algorithm.searching : canFind;
 import std.exception : enforce;
-import std.utf : validate;
+import std.utf : decode, validate, UTFException;
 
 package enum Kind : ubyte { object, array, string, number, literal }
 
@@ -21,23 +21,38 @@ package struct JsonReader
 {
     private JsonParser!() parser;
     private Appender tokens;
+    private bool version3;
 
     private alias Appender = typeof(appender!(Token[])());
 
-    this(string input)
+    this(string input, bool version3 = false)
     {
         parser = JsonParser!()(input);
+        this.version3 = version3;
         tokens = appender!(Token[])();
     }
 
     Token[] readDocument()
     {
         parser.skipWhitespace();
-        enforce(parser.peek == '{', "model: expected object");
-        readValue(null, true, true);
+        requireSyntax(!parser.eof && parser.peek == '{', "$", "expected object");
+        readValue(null, true, () => "$", true);
         parser.skipWhitespace();
-        enforce(parser.eof, "model: trailing data after JSON document");
+        requireSyntax(parser.eof, "$", "trailing data after JSON document");
         return tokens.data;
+    }
+
+    private void requireSyntax(bool condition, lazy string path, lazy string message)
+    {
+        enforce(condition, (version3 ? path : "model") ~ ": " ~ message);
+    }
+
+    private void expect(char value, lazy string path)
+    {
+        if (version3)
+            requireSyntax(take(value), path, "expected '" ~ value ~ "'");
+        else
+            parser.expect(value);
     }
 
     private bool take(char value)
@@ -48,20 +63,29 @@ package struct JsonReader
         return true;
     }
 
-    private string readString()
+    private string readString(lazy string path)
     {
-        auto start = parser.mark;
-        parser.expect('"');
-        auto result = parser.readWholeString();
-        ubyte highBytes;
-        foreach (ubyte c; parser.slice(start + 1, parser.mark - 1))
+        try
         {
-            enforce(c >= ' ', "model: unescaped control character in JSON string");
-            highBytes |= c;
+            auto start = parser.mark;
+            parser.expect('"');
+            auto result = parser.readWholeString();
+            ubyte highBytes;
+            foreach (ubyte c; parser.slice(start + 1, parser.mark - 1))
+            {
+                enforce(c >= ' ', "model: unescaped control character in JSON string");
+                highBytes |= c;
+            }
+            if (highBytes >= 0x80)
+                validate(result);
+            return result;
         }
-        if (highBytes >= 0x80)
-            validate(result);
-        return result;
+        catch (Exception error)
+        {
+            if (version3)
+                throw new Exception(path ~ ": " ~ error.msg, error);
+            throw error;
+        }
     }
 
     private bool digit()
@@ -69,34 +93,34 @@ package struct JsonReader
         return !parser.eof && parser.peek >= '0' && parser.peek <= '9';
     }
 
-    private void readDigits()
+    private void readDigits(lazy string path)
     {
-        enforce(digit(), "model: invalid JSON number");
+        requireSyntax(digit(), path, "invalid JSON number");
         do
             parser.skip();
         while (digit());
     }
 
-    private string readNumber()
+    private string readNumber(lazy string path)
     {
         auto start = parser.mark;
         take('-');
         if (take('0'))
-            enforce(!digit(), "model: leading zero in JSON number");
+            requireSyntax(!digit(), path, "leading zero in JSON number");
         else
-            readDigits();
+            readDigits(path);
         if (take('.'))
-            readDigits();
+            readDigits(path);
         if (take('e') || take('E'))
         {
             if (!take('+'))
                 take('-');
-            readDigits();
+            readDigits(path);
         }
         return parser.slice(start, parser.mark);
     }
 
-    private void readValue(string key, bool retain, bool document = false)
+    private void readValue(string key, bool retain, scope string delegate() path, bool document = false)
     {
         parser.skipWhitespace();
         auto index = tokens.data.length;
@@ -105,6 +129,7 @@ package struct JsonReader
 
         Kind kind;
         string text;
+        requireSyntax(!parser.eof, path(), "expected JSON value");
         switch (parser.peek)
         {
             case '{':
@@ -119,18 +144,29 @@ package struct JsonReader
                 while (true)
                 {
                     parser.skipWhitespace();
-                    auto field = readString();
+                    auto field = readString(path());
+                    string fieldPath() { return memberPath(path(), field); }
+                    // Canonical wire spelling uniquely identifies each decoded key.
+                    // Keep it in the token so read-time and loader diagnostics agree.
+                    if (version3)
+                        decodeWireText(field, fieldPath());
                     parser.skipWhitespace();
-                    parser.expect(':');
+                    expect(':', fieldPath());
                     // Supporting data is scanned for valid JSON without retaining its values.
-                    bool keepField = retain && (!document || field == "schema_version" ||
+                    bool keepField = retain && (version3 || !document || field == "schema_version" ||
                         field == "captured_at" || field == "provenance" || field == "trees");
+                    bool skipDiagnostics = version3 && document && field == "diagnostics";
+                    if (skipDiagnostics)
+                    {
+                        parser.skipWhitespace();
+                        requireSyntax(!parser.eof && parser.peek == '{', fieldPath(), "expected object");
+                    }
                     if (!keepField)
                     {
                         if (keyCount < firstKeys.length)
                         {
                             enforce(!firstKeys[0 .. keyCount].canFind(field),
-                                "model: duplicate JSON key " ~ field);
+                                version3 ? fieldPath() ~ ": duplicate JSON key" : "model: duplicate JSON key " ~ field);
                             firstKeys[keyCount++] = field;
                         }
                         else
@@ -138,15 +174,22 @@ package struct JsonReader
                             if (seen is null)
                                 foreach (first; firstKeys)
                                     seen[first] = true;
-                            enforce(field !in seen, "model: duplicate JSON key " ~ field);
+                            enforce(field !in seen, version3 ? fieldPath() ~ ": duplicate JSON key" : "model: duplicate JSON key " ~ field);
                             seen[field] = true;
                         }
                     }
-                    readValue(field, keepField);
+                    if (skipDiagnostics)
+                    {
+                        auto position = tokens.data.length;
+                        readValue(field, false, &fieldPath);
+                        tokens.put(Token(field, null, cast(uint)(position + 1), Kind.object));
+                    }
+                    else
+                        readValue(field, keepField, &fieldPath);
                     parser.skipWhitespace();
                     if (take('}'))
                         break;
-                    parser.expect(',');
+                    expect(',', fieldPath());
                 }
                 break;
             case '[':
@@ -155,33 +198,39 @@ package struct JsonReader
                 parser.skipWhitespace();
                 if (take(']'))
                     break;
+                size_t item;
                 while (true)
                 {
-                    readValue(null, retain);
+                    string itemPath() { return path() ~ "[" ~ item.to!string ~ "]"; }
+                    readValue(null, retain, &itemPath);
                     parser.skipWhitespace();
                     if (take(']'))
                         break;
-                    parser.expect(',');
+                    expect(',', itemPath());
+                    ++item;
                 }
                 break;
             case '"':
                 kind = Kind.string;
-                text = readString();
+                text = readString(path());
+                if (version3)
+                    text = decodeWireText(text, path());
                 break;
             case '-':
             case '0': .. case '9':
                 kind = Kind.number;
-                text = readNumber();
+                text = readNumber(path());
                 break;
             case 't', 'f', 'n':
                 kind = Kind.literal;
                 auto literal = parser.peek == 't' ? "true" : parser.peek == 'f' ? "false" : "null";
                 foreach (c; literal)
-                    parser.expect(c);
+                    expect(c, path());
                 text = literal;
                 break;
             default:
-                throw new Exception("model: invalid JSON value");
+                requireSyntax(false, path(), "invalid JSON value");
+                break;
         }
 
         if (retain)
@@ -189,12 +238,15 @@ package struct JsonReader
     }
 }
 
-package long readInteger(Token token, lazy string path, lazy string field)
+package T readInteger(T = long)(Token token, lazy string path, lazy string field)
 {
     enforce(token.kind == Kind.number, path ~ ": invalid " ~ field);
     try
     {
-        return token.text.to!long;
+        static if (is(T == ulong))
+            if (token.text == "-0")
+                return 0;
+        return token.text.to!T;
     }
     catch (Exception error)
     {
@@ -280,4 +332,104 @@ private void validateExtra(const(Token)[] tokens, size_t index, string path)
         for (auto i = index + 1; i < tokens[index].next; i = tokens[i].next)
             validateExtra(tokens, i, path);
     }
+}
+
+private string decodeWireText(string text, lazy string path)
+{
+    size_t first;
+    while (first < text.length && text[first] != '%')
+        ++first;
+    if (first == text.length)
+        return text;
+
+    auto decoded = appender!string();
+    decoded.put(text[0 .. first]);
+    auto escaped = appender!(bool[])();
+    escaped.put(new bool[first]);
+    enum hex = "0123456789ABCDEF";
+    import std.algorithm.searching : countUntil;
+    for (size_t i = first; i < text.length; ++i)
+    {
+        if (text[i] != '%')
+        {
+            decoded.put(text[i]);
+            escaped.put(false);
+            continue;
+        }
+        enforce(i + 2 < text.length, path ~ ": incomplete percent escape");
+        auto high = hex.countUntil(text[i + 1]);
+        auto low = hex.countUntil(text[i + 2]);
+        enforce(high >= 0 && low >= 0, path ~ ": invalid percent escape");
+        auto value = cast(ubyte)(16 * high + low);
+        enforce(value == '%' || value >= 0x80, path ~ ": invalid percent escape");
+        decoded.put(cast(char) value);
+        escaped.put(value >= 0x80);
+        i += 2;
+    }
+    for (size_t i = first; i < decoded.data.length; ++i)
+    {
+        if (!escaped.data[i])
+            continue;
+        size_t end = i;
+        try
+            decode(decoded.data, end);
+        catch (UTFException)
+            continue;
+        throw new Exception(path ~ ": percent escape encodes valid UTF-8");
+    }
+    return decoded.data;
+}
+
+package string memberPath(string path, string key)
+{
+    import std.ascii : isAlpha, isAlphaNum;
+
+    if (key.length && (isAlpha(key[0]) || key[0] == '_'))
+    {
+        size_t end = 1;
+        while (end < key.length && (isAlphaNum(key[end]) || key[end] == '_'))
+            ++end;
+        if (end == key.length)
+            return path ~ "." ~ key;
+    }
+
+    auto result = appender!string();
+    result.put(path);
+    result.put(`["`);
+    enum hex = "0123456789ABCDEF";
+    void putHex(ubyte value)
+    {
+        result.put(hex[value >> 4]);
+        result.put(hex[value & 15]);
+    }
+
+    for (size_t i; i < key.length;)
+    {
+        auto begin = i;
+        dchar value;
+        try
+            value = decode(key, i);
+        catch (UTFException)
+        {
+            // Invalid UTF-8 bytes use a byte escape distinct from Unicode escapes.
+            result.put(`\x`);
+            putHex(cast(ubyte) key[begin]);
+            i = begin + 1;
+            continue;
+        }
+        if (value == '"' || value == '\\')
+        {
+            result.put('\\');
+            result.put(cast(char) value);
+        }
+        else if (value < 0x20 || (value >= 0x7F && value <= 0x9F))
+        {
+            result.put(`\u00`);
+            putHex(cast(ubyte) value);
+        }
+        else
+            result.put(key[begin .. i]);
+    }
+    result.put(`"]`);
+    return result.data;
 }

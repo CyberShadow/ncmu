@@ -1,77 +1,163 @@
 module ncmu.model.model;
 
-import ncmu.model.palette : Color;
+enum DimensionId : ubyte { type, location, unit, process, file, state }
+enum HierarchyId : ubyte { type, location, unit, process, file, state, program }
+enum dimensionCount = DimensionId.max + 1;
+enum hierarchyCount = HierarchyId.max + 1;
+enum Role : ubyte { ordinary, outside, remainder, pruned }
+enum Accounting : ubyte { fair, represented }
+enum Total : ubyte { ram, ramAndSwap }
 
-enum Role : ubyte { normal, remainder, outside, pruned }
-enum Axis { type, units, processes, files }
-enum Grouping { parentTree, program }
-enum Accounting { fair, represented, exclusive, rss }
+alias Bytes = long[2];
+package enum absent = uint.max;
+package enum mixed = uint.max - 1;
 
-struct PerspectiveInfo
+struct Dimension
 {
-    string id;
     string label;
+    HierarchyId[] hierarchies;
 }
 
-immutable PerspectiveInfo[] perspectiveInfo = [
-    PerspectiveInfo("ram", "RAM"),
-    PerspectiveInfo("swap", "Swap"),
-    PerspectiveInfo("dirty", "Not yet on disk"),
-];
-
-string perspectiveLabel(string id)
+struct Hierarchy
 {
-    import std.algorithm : find;
-    import std.range : front;
-
-    return perspectiveInfo.find!(info => info.id == id).front.label;
-}
-
-struct TreeId
-{
-    string perspective;
-    Axis axis;
-    Grouping grouping;
-    Accounting accounting;
-}
-
-struct TypeInfo
-{
-    string name;
-    Color color;
-    bool hatched;
-    string legend;
-}
-
-final class Node
-{
-    string name;
+    DimensionId dimension;
+    string label;
     string key;
-    Role role;
-    bool unresolved;
-    uint prunedCount;
-    long bytes;
-    long rss = -1;
-    long[] comp;
-    Node parent;
-    Node[] children;
-    Node[] childrenByRss;
-    size_t siblingIndex;
-    size_t rssSiblingIndex;
+    string directLabel;
+    uint[] parents;
+    string[] names;
+    Role[] roles;
+    ulong[] prunedCounts;
+    uint[] leaf;
+    bool hasLeafMap;
+    HierarchyId[][uint] hints;
+    string[uint] kernel;
+
+    uint[] depths;
+    bool[] terminal;
+    uint[] soleValue;
+
+    void prepare()
+    {
+        depths = new uint[parents.length];
+        terminal = new bool[parents.length];
+        terminal[] = true;
+        foreach (node, parent; parents[1 .. $])
+        {
+            depths[node + 1] = depths[parent] + 1;
+            terminal[parent] = false;
+        }
+        soleValue = new uint[parents.length];
+        soleValue[] = absent;
+        foreach (value; 0 .. valueCount)
+        {
+            if (!acceptsValue(cast(uint) value))
+                continue;
+            for (auto node = valueNode(cast(uint) value);; node = parents[node])
+            {
+                if (soleValue[node] == mixed)
+                    break;
+                soleValue[node] = soleValue[node] == absent ? cast(uint) value : mixed;
+                if (node == 0)
+                    break;
+            }
+        }
+    }
+
+    size_t valueCount() const { return hasLeafMap ? leaf.length : parents.length; }
+    package bool acceptsValue(uint value) const
+    {
+        if (value >= valueCount)
+            return false;
+        // Location stores only RAM and the placements below Swap.
+        return dimension != DimensionId.location ||
+            (value != 0 && (parents[value] != 0 || names[value] == "RAM"));
+    }
+
+    uint valueNode(uint value) const { return hasLeafMap ? leaf[value] : value; }
+
+    uint ancestor(uint node, uint depth) const
+    {
+        while (depths[node] > depth)
+            node = parents[node];
+        return node;
+    }
 }
 
-final class Tree
+struct Factor
 {
-    Node root;
-    TypeInfo[] types;
-    Node[string] byKey;
-    bool hasRss;
+    DimensionId[] dimensions;
+    uint[][dimensionCount] columns;
+    long[] fair;
+    long[] represented;
+
+    Bytes bytes(size_t row) const { return [fair[row], represented[row]]; }
+}
+
+struct Block
+{
+    string source;
+    Bytes totals;
+    Factor[] factors;
+    uint[dimensionCount] owner;
+}
+
+struct Process
+{
+    string program;
+    string comm;
+    ulong ppid;
+    ulong uid;
+    bool hasUid;
+    string unit;
+    long rssBytes;
+    long swapRefBytes;
 }
 
 final class Model
 {
-    string[] perspectives;
-    Tree[TreeId] trees;
     string capturedAt;
     string[] provenance;
+    Dimension[dimensionCount] dimensions;
+    Hierarchy[hierarchyCount] hierarchies;
+    Block[] blocks;
+    Process[ulong] processes;
+    ulong[] pidValues;
+    uint ram;
+}
+
+/// Format a decoded wire string for display, preserving invalid bytes as %HH.
+string displayText(string text)
+{
+    import std.array : appender;
+    import std.utf : decode, UTFException;
+
+    auto rendered = appender!string();
+    size_t copied;
+    for (size_t i; i < text.length;)
+    {
+        if (cast(ubyte) text[i] < 0x80)
+        {
+            ++i;
+            continue;
+        }
+        auto end = i;
+        try
+            decode(text, end);
+        catch (UTFException)
+        {
+            enum hex = "0123456789ABCDEF";
+            auto byteValue = cast(ubyte) text[i];
+            rendered.put(text[copied .. i]);
+            rendered.put('%');
+            rendered.put(hex[byteValue >> 4]);
+            rendered.put(hex[byteValue & 15]);
+            copied = end = i + 1;
+        }
+        i = end;
+    }
+    if (!copied)
+        return text;
+    rendered.put(text[copied .. $]);
+    return rendered.data;
 }
