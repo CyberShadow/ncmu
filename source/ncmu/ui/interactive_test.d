@@ -434,7 +434,7 @@ unittest // First expansion is capped, and folding preserves paging across resiz
     view.selectRow((ref row) => row.node is branch);
     view.press(Navigate.toggle);
     assert(view.rows[1 .. $] == siblings);
-    view.resize(100, 50);
+    view.resize(100, 18);
     view.press(Navigate.toggle);
     assert(view.rows == paged);
 }
@@ -858,6 +858,45 @@ unittest // A cached tree reveals a new selection through its folded ancestor.
     auto paged = view.rows.filter!(row => row.parent is branch && row.node !is null).array;
     assert(paged.length - revealed.length == 4 * view.geometry.listHeight);
     assert(paged.any!(row => row.node is target));
+}
+
+unittest // Back after a tree switch restores the saved page and selects the visible ancestor.
+{
+    auto a = wideTree(true);
+    auto b = wideTree(true);
+    auto view = Navigation(b, 60, 16);
+    auto branch = b.root.children[30];
+    auto target = branch.children[0];
+    while (!view.rows.any!(row => row.node is branch))
+    {
+        assert(view.rows[$ - 1].node is null && view.rows[$ - 1].parent is b.root);
+        view.press(Navigate.last);
+        view.press(Navigate.enter);
+    }
+    view.selectRow((ref row) => row.node is branch);
+    assert(view.selected.marker == Marker.collapsed);
+    view.press(Navigate.right);
+    view.press(Navigate.left);
+    assert(view.selected.marker == Marker.collapsed);
+    assert(view.rows.any!(row => row.hiddenCount > 0));
+    auto saved = view.rows;
+
+    view.tree = a;
+    view.resize(60, 16);
+    assert(view.selected.key == branch.key && view.selected.marker == Marker.collapsed);
+    view.press(Navigate.right);
+    view.selectRow((ref row) => row.key == target.key);
+    assert(view.selected.node.children.length > 0);
+    view.press(Navigate.enter);
+    assert(view.state.root(a).key == target.key);
+
+    view.tree = b;
+    view.resize(60, 16);
+    assert(view.state.root(b) is target);
+    view.press(Navigate.back);
+    assert(view.state.root(b) is b.root);
+    assert(view.rows == saved);
+    assert(view.selected.node is branch);
 }
 
 unittest // Accounting and grouping changes resolve shared process rows by path.

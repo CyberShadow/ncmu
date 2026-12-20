@@ -161,7 +161,8 @@ struct AxisState
         auto key = expansionKey;
         auto expansion = key in expansions;
         auto nodeKey = selectionNodeKey;
-        auto pin = nodeKey.length && nodeKey != viewRoot.key ? tree.byKey[nodeKey] : null;
+        auto pin = revealSelection && nodeKey.length && nodeKey != viewRoot.key
+            ? tree.byKey[nodeKey] : null;
         if (expansion is null)
         {
             expansions[key] = autoExpand(viewRoot, height, nameWidth, pin, measure);
@@ -169,32 +170,29 @@ struct AxisState
         }
         // A carried selection can be behind a fold or outside a saved page.
         // Reveal only its path, retaining every unrelated expansion and page.
-        else if (revealSelection && pin !is null)
+        else if (pin !is null)
             expansion.reveal(viewRoot, pin, measure);
         revealSelection = false;
-        auto rows = flatten(viewRoot, *expansion, measure).rows;
+        auto layout = flatten(viewRoot, *expansion, measure);
+        auto rows = layout.rows;
         if (!rows.length)
             return rows;
 
-        int[string] visible;
-        foreach (i, ref row; rows)
-            visible[row.key] = cast(int) i;
+        auto visible = layout.visible;
+        int position;
         if (auto match = selection in visible)
-            select(rows, *match, height);
-        else if (!selection.length)
-            select(rows, 0, height);
-        else
+            position = *match;
+        else if (nodeKey.length)
         {
-            if (!selection.endsWith(moreSuffix))
-                assert(0, "selected node is hidden: " ~ selection);
-            auto parentKey = selectionNodeKey;
-            if (parentKey == viewRoot.key)
-                select(rows, 0, height);
-            else if (auto parent = parentKey in visible)
-                select(rows, *parent, height);
-            else
-                assert(0, "selected paging row's parent is hidden: " ~ parentKey);
+            // A return node can be hidden in the restored root after a view switch.
+            for (auto node = tree.byKey[nodeKey]; node !is viewRoot; node = node.parent)
+                if (auto ancestor = node.key in visible)
+                {
+                    position = *ancestor;
+                    break;
+                }
         }
+        select(rows, position, height);
         return rows;
     }
 
@@ -304,7 +302,7 @@ struct AxisState
         }
         selection = roots[$ - 1];
         roots.length--;
-        revealSelection = true;
+        revealSelection = false;
         return true;
     }
 }

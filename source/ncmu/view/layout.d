@@ -22,6 +22,7 @@ struct Expansion
 {
     private struct Entry
     {
+        Node node;
         bool open;
         size_t[] shown;
     }
@@ -44,13 +45,8 @@ struct Expansion
     {
         import std.algorithm : min;
 
-        auto entry = &entries.require(node.key);
-        if (!entry.open && entry.shown.length)
-        {
-            entry.open = true;
-            return;
-        }
-
+        auto entry = &entries.require(node.key, Entry(node));
+        assert(entry.node is node, "duplicate node key in expansion: " ~ node.key);
         auto count = measure.children(node).length;
         auto prefix = new size_t[min(limit, count)];
         foreach (i, ref index; prefix)
@@ -68,7 +64,8 @@ struct Expansion
             auto index = measure.siblingIndex(child);
             auto children = measure.children(parent);
             assert(children[index] is child);
-            auto entry = &entries.require(parent.key);
+            auto entry = &entries.require(parent.key, Entry(parent));
+            assert(entry.node is parent, "duplicate node key in expansion: " ~ parent.key);
             entry.open = true;
             if (!entry.shown.canFind(index))
                 include(*entry, [index], children.length);
@@ -133,6 +130,7 @@ struct Row
 struct Layout
 {
     Row[] rows;
+    int[string] visible;
     version (unittest)
     {
         size_t nodeVisits;
@@ -288,7 +286,21 @@ private struct Flattener
 {
     const(Expansion)* expansion;
     Measure measure;
+    string rootKey;
     Layout result;
+
+    void register(string key)
+    {
+        assert(key != rootKey && key !in result.visible, "duplicate visible row key: " ~ key);
+        result.visible[key] = cast(int) result.rows.length;
+    }
+
+    auto expansionFor(Node node)
+    {
+        auto entry = node.key in expansion.entries;
+        assert(entry is null || entry.node is node, "duplicate node key in expansion: " ~ node.key);
+        return entry;
+    }
 
     void emit(Node parent, int depth, const(size_t)[] shown, long start, long end, ulong guides)
     {
@@ -304,7 +316,8 @@ private struct Flattener
             version (unittest)
                 ++result.nodeVisits;
             auto node = children[index];
-            auto descendants = node.key in expansion.entries;
+            register(node.key);
+            auto descendants = expansionFor(node);
             bool expanded = descendants !is null && descendants.open;
             auto value = measure.value(node);
             Row row;
@@ -358,6 +371,7 @@ private struct Flattener
             row.comp = remainingComp;
             row.hiddenCount = hidden;
             row.shownChildren = shown;
+            register(row.key);
             result.rows ~= row;
         }
     }
@@ -395,7 +409,7 @@ Expansion autoExpand(Node root, uint height, int nameColumnWidth,
         {
             assert(node.key !in builder.result.entries, "duplicate expanded node key: " ~ node.key);
             parent.shown.sort();
-            builder.result.entries[node.key] = Expansion.Entry(true, parent.shown);
+            builder.result.entries[node.key] = Expansion.Entry(node, true, parent.shown);
         }
     version (unittest)
         builder.result.rowsUsed = builder.rowsUsed;
@@ -404,8 +418,8 @@ Expansion autoExpand(Node root, uint height, int nameColumnWidth,
 
 Layout flatten(Node root, ref const Expansion expansion, Measure measure = byteMeasure)
 {
-    auto flattener = Flattener(&expansion, measure);
-    if (auto entry = root.key in expansion.entries)
+    auto flattener = Flattener(&expansion, measure, root.key);
+    if (auto entry = flattener.expansionFor(root))
         flattener.emit(root, 0, entry.shown, 0, measure.value(root), 0);
     return flattener.result;
 }
@@ -816,10 +830,13 @@ unittest // Measured zero outranks a shallower unmeasured candidate.
 
 unittest // An unmeasured root keeps its floor but never starts an auto chain.
 {
+    import std.conv : to;
+
     Node[] children;
     foreach (i; 0 .. 8)
     {
         auto child = testLeaf("child", 8 - i);
+        child.key = child.name ~ i.to!string;
         child.rss = child.bytes;
         children ~= child;
     }
@@ -835,6 +852,53 @@ unittest // An unmeasured root keeps its floor but never starts an auto chain.
         if (count == 7)
             assert(result.rows[4].parent is root && result.rows[4].hiddenCount == 3);
     }
+}
+
+unittest // Reopening an auto-expanded partial branch adds a manual page and keeps descendants open.
+{
+    import std.algorithm : any, count;
+    import std.conv : to;
+
+    auto grandchild = testLeaf("grandchild", 100);
+    auto nested = testParent("nested", grandchild);
+    Node[] children = [nested];
+    foreach (i; 0 .. 20)
+        children ~= testLeaf("leaf-" ~ i.to!string, 1);
+    auto branch = testParent("branch", children);
+    auto root = testParent("root", branch);
+    enum height = 4;
+    auto expansion = autoExpand(root, height, 24);
+    auto rows = flatten(root, expansion).rows;
+    assert(rows.any!(row => row.parent is branch && row.hiddenCount > 0));
+    assert(rows.any!(row => row.node is grandchild));
+
+    expansion.fold(branch.key);
+    assert(!flatten(root, expansion).rows.any!(row => row.parent is branch));
+    expansion.showPrefix(branch, 4 * height);
+    rows = flatten(root, expansion).rows;
+    assert(rows.count!(row => row.parent is branch && row.node !is null) >= 4 * height);
+    assert(rows.any!(row => row.node is grandchild));
+}
+
+unittest // Duplicate visible keys are diagnosed even when the expansion owner comes later.
+{
+    import core.exception : AssertError;
+
+    void check(Node root, string diagnostic)
+    {
+        auto expansion = autoExpand(root, 8, 24);
+        string message;
+        try
+            flatten(root, expansion);
+        catch (AssertError error)
+            message = error.msg;
+        assert(message == diagnostic, message);
+    }
+
+    check(testParent("root", testLeaf("shared", 10), testLeaf("shared", 2)),
+        "duplicate visible row key: shared");
+    check(testParent("root", testLeaf("shared", 10), testParent("shared", testLeaf("child", 2))),
+        "duplicate node key in expansion: shared");
 }
 
 unittest
@@ -912,7 +976,6 @@ unittest
 unittest
 {
     import std.conv : to;
-    import std.conv : to;
     import std.stdio : writeln;
 
     enum uint height = 40;
@@ -923,7 +986,6 @@ unittest
     foreach (i, ref branch; root.children)
     {
         branch = new Node;
-        branch.key = to!string(i);
         branch.parent = root;
         branch.key = "\x1f" ~ i.to!string;
         branch.siblingIndex = i;
