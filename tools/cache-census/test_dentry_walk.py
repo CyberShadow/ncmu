@@ -14,14 +14,16 @@ from census import Census, LOCKREF_DEAD, dentry_layout
 class Pointer:
     type_ = "pointer"
 
-    def __init__(self, memory, target, on_value=None):
+    def __init__(self, memory, target, trigger=None):
         self.memory = memory
         self.target = target
-        self.on_value = on_value
+        self.trigger = trigger
+        self.reads = 0
 
     def value_(self):
-        if self.on_value is not None:
-            action, self.on_value = self.on_value, None
+        self.reads += 1
+        if self.trigger is not None and self.reads == self.trigger[0]:
+            _, action = self.trigger
             action()
         return self.target
 
@@ -40,11 +42,14 @@ class Cell:
         self.raw = raw
         self.reads = 0
         self.triggers = {}
+        self.before_read = {}
         self.on_dereference = None
 
     def value_(self):
-        raw = self.raw
         self.reads += 1
+        if self.reads in self.before_read:
+            self.before_read.pop(self.reads)()
+        raw = self.raw
         if self.reads in self.triggers:
             self.triggers.pop(self.reads)()
         return raw
@@ -200,7 +205,10 @@ class World:
             field = parent.children[-1].d_sib.next if parent.children else parent.d_children.first
         else:
             field = parent.children[-1].d_child.next if parent.children else parent.d_subdirs.next
-        field.on_dereference = action
+        # A doubly linked iterator first compares the sampled next pointer
+        # against the current node to reject a self-link before yielding.
+        check = 2 if not self.hlist_children and parent.children else 1
+        field.on_dereference = (check, action)
 
     def primary(self, root):
         self.sb.s_root.raw = root.address_
@@ -241,6 +249,17 @@ class World:
         link.pprev.raw = link.next.raw = 0
         if self.roots_bl:
             node.d_seq.seqcount.sequence.raw += 2
+
+    def unlink_cursor(self, parent, cursor, *, clear_backlink=True):
+        self.link_children(parent, *(child for child in parent.children if child is not cursor))
+        if self.hlist_children:
+            cursor.d_sib.next.raw = 0
+            if clear_backlink:
+                cursor.d_sib.pprev.raw = 0
+        else:
+            cursor.d_child.next.raw = cursor.d_child.address_
+            if clear_backlink:
+                cursor.d_child.prev.raw = cursor.d_child.address_
 
     def visit(self):
         with patch.object(census, "container_of", self.container_of), patch.object(census, "Object", self.object):
@@ -317,7 +336,7 @@ class DentryWalkTest(unittest.TestCase):
             moving = world.dentry("moving", root=root_id)
             nested = world.dentry("nested", root=root_id)
             destination = world.dentry("destination")
-            world.link_children(root, destination, moving)
+            world.link_children(root, destination, moving, world.dentry("later"))
             world.link_children(moving, nested)
             world.link_children(nested, world.dentry("negative", kind="negative"))
             world.primary(root)
@@ -415,7 +434,7 @@ class DentryWalkTest(unittest.TestCase):
         for world in self.worlds():
             root = world.dentry("root")
             branch = world.dentry("branch")
-            world.link_children(root, branch)
+            world.link_children(root, branch, world.dentry("later"))
             world.link_children(branch, world.dentry("negative", kind="negative"))
             world.primary(root)
             world.after_children(branch, lambda: world.kill(branch))
@@ -489,6 +508,41 @@ class DentryWalkTest(unittest.TestCase):
             self.check(world, connected=published, btrfs={5: published},
                        rows=[row(None, counts(0, 1), status="detached")],
                        gaps={"directory_path.detached": 1})
+
+    def cursor_unlinked_before_next_read(self, hlist):
+        for clear_backlink in (False, True):
+            with self.subTest(hlist_children=hlist, clear_backlink=clear_backlink):
+                world = World(hlist, roots_bl=True)
+                root = world.dentry("root")
+                prior = world.dentry("prior", kind="file")
+                cursor = world.dentry("cursor", kind="cursor")
+                world.link_children(root, prior, cursor, world.dentry("later"))
+                world.primary(root)
+                link = cursor.d_sib if hlist else cursor.d_child
+                link.next.before_read[1] = lambda: world.unlink_cursor(
+                    root, cursor, clear_backlink=clear_backlink)
+                published = counts(2, 0, 2)
+                self.check(world, connected=published, btrfs={5: published},
+                           rows=[row("/", counts(1, 0, 1))],
+                           gaps={"dentry_children.detached": 1})
+
+    def test_17_hlist_cursor_unlinked_before_next_read(self):
+        self.cursor_unlinked_before_next_read(True)
+
+    def test_18_list_cursor_unlinked_before_next_read(self):
+        self.cursor_unlinked_before_next_read(False)
+
+    def test_19_cursor_unlinked_between_yield_and_observe(self):
+        for world in self.worlds():
+            root = world.dentry("root")
+            cursor = world.dentry("cursor", kind="cursor")
+            world.link_children(root, cursor, world.dentry("later"))
+            world.primary(root)
+            link = cursor.d_sib if world.hlist_children else cursor.d_child
+            world.on_container[link.address_] = lambda: world.unlink_cursor(root, cursor)
+            published = counts(1, 0, 1)
+            self.check(world, connected=published, btrfs={5: published},
+                       gaps={"dentry.detached": 1})
 
 
 if __name__ == "__main__":

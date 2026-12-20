@@ -84,6 +84,27 @@ def address(obj):
     return obj.address_
 
 
+def list_linked(node, key, expected=None):
+    previous = node.prev.read_()
+    backlink = value(previous)
+    if expected is None:
+        # A detached list node points to itself. An iterator's known head
+        # may also point to itself when the list is empty.
+        valid = backlink != key
+    else:
+        valid = backlink == expected
+    return bool(backlink and valid and value(previous.next) == key)
+
+
+def hlist_linked(node, key, expected=None, *, bitlock=False):
+    previous = node.pprev.read_()
+    backlink = value(previous)
+    if not backlink or (expected is not None and backlink != expected):
+        return False
+    forward = value(previous[0])
+    return (forward & ~1 if bitlock else forward) == key
+
+
 def read_proc(name):
     with open("/proc/" + name, encoding="utf-8", errors="surrogateescape") as stream:
         return stream.read()
@@ -283,22 +304,25 @@ class Census:
         self.gaps[f"{where}.{reason}"] += 1
 
     def list(self, head, limit, where):
-        """Check each backward link before following the associated forward link."""
+        """Validate each backlink after sampling the associated forward link."""
         try:
             previous = address(head)
             node = head.next.read_()
             for _ in range(limit):
-                require(value(node) and value(node.prev) == previous)
-                if value(node) == address(head):
+                key = value(node)
+                require(key)
+                if key == address(head):
+                    require(list_linked(node, key, previous), "detached")
                     return
                 following = node.next.read_()
+                require(value(following) != key and list_linked(node, key, previous), "detached")
                 yield node
-                previous, node = value(node), following
+                previous, node = key, following
             self.gap(where, "limit_or_cycle")
         except FaultError:
             self.gap(where, "fault")
-        except Changed:
-            self.gap(where, "changed_or_cycle")
+        except Changed as exc:
+            self.gap(where, "changed_or_cycle" if exc.reason == "changed" else exc.reason)
 
     def load_btrfs(self):
         if self.btrfs_loaded:
@@ -653,8 +677,8 @@ class Census:
                 node = Object(self.prog, node.type_, value=value(node) & ~1)
             while value(node) and self.dentry_remaining:
                 self.dentry_remaining -= 1
-                require(value(node.pprev) == previous)
                 following = node.next.read_()
+                require(hlist_linked(node, value(node), previous, bitlock=bitlock), "detached")
                 yield container_of(node, "struct dentry", member)
                 previous, node = address(node.next), following
         except (FaultError, Changed) as exc:
@@ -689,18 +713,18 @@ class Census:
             return None
 
     def attached(self, dentry, sb, anchor):
-        """Check root membership. Child-list backlinks are checked by the iterator."""
+        """Check that the dentry's root pointer or reciprocal list link is live."""
         if anchor is None:
-            return True
+            if self.child_list == "d_children":
+                link = dentry.d_sib
+                return hlist_linked(link, address(link))
+            link = dentry.d_child
+            return list_linked(link, address(link))
         if anchor == "primary":
             return value(sb.s_root) == value(dentry)
         assert anchor == "alternate"
         link = dentry.d_hash if self.roots_bl else dentry.d_sib
-        previous = link.pprev.read_()
-        if not value(previous):
-            return False
-        forward = value(previous[0])
-        return (forward & ~1 if self.roots_bl else forward) == address(link)
+        return hlist_linked(link, address(link), bitlock=self.roots_bl)
 
     def observe(self, dentry, sb, parent, anchor, btrfs, inherited_root):
         """G1: classify a live, owned, attached dentry within an even seqcount bracket.
@@ -709,6 +733,9 @@ class Census:
         assume kernel store ordering. R6: inode alias, mode and root fields
         and the disconnected bit have weaker guarantees than dentry fields.
         R7: cursors are separately counted, and in-lookup entries are negative.
+        A counted child's reciprocal link is checked after its observation
+        bracket. Cursors can move without changing the seqcount, so a cursor
+        that leaves and rejoins between checks can still go undetected.
         """
         seq = value(dentry.d_seq.seqcount.sequence)
         require(not seq & 1)
@@ -731,8 +758,11 @@ class Census:
         require(owner == value(sb) and observed_parent == parent
                 and (not positive or inode_owner == owner))
         require(not (positive and cursor))
-        require(self.attached(dentry, sb, anchor), "detached")
+        if anchor is not None:
+            require(self.attached(dentry, sb, anchor), "detached")
         require(value(dentry.d_seq.seqcount.sequence) == seq)
+        if anchor is None:
+            require(self.attached(dentry, sb, None), "detached")
         state = DentryState(dentry, sb, parent, anchor, seq, value(inode))
         counts = (positive, int(not positive and not cursor), int(first_alias), int(cursor))
         return state, counts, root, directory, bool(flags & DCACHE_DISCONNECTED)
