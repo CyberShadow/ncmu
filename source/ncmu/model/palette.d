@@ -50,3 +50,63 @@ unittest // Reserve fallback colours for both kinds of bar background.
         assert(type.color.ansi != BG.ansi && type.color.ansi != PANEL.ansi, type.name);
     }
 }
+
+import ncmu.model.model : Hierarchy, HierarchyId, Role;
+import ncmu.model.engine : Node, StepKind;
+import std.algorithm : sort;
+
+enum Slot : ubyte { other = 10, unknown }
+enum slotCount = Slot.max + 1;
+
+struct Palette
+{
+    HierarchyId hierarchy;
+    Slot[uint] byNode;
+    string[slotCount] labels;
+    Color[slotCount] colours;
+}
+
+package Palette makePalette(ref const Hierarchy hierarchy, HierarchyId id, Node[] roots)
+{
+    Palette result;
+    result.hierarchy = id;
+    result.labels[Slot.other] = "Other";
+    result.labels[Slot.unknown] = "Unknown";
+    result.colours[Slot.other] = MUTED;
+    result.colours[Slot.unknown] = MUTED;
+    if (id == HierarchyId.type)
+    {
+        enum names = ["Btrfs metadata", "Cached files", "Compressed swap (zswap)",
+            "Free", "In-memory files (tmpfs, shm)", "Kernel", "Process memory (anonymous)",
+            "Reserved at boot", "Unexplained", "Logical swap"];
+        foreach (slot, name; names)
+        {
+            result.labels[slot] = name;
+            result.colours[slot] = typePalette[slot == names.length - 1 ? 13 : slot].color;
+        }
+        foreach (node, name; hierarchy.names)
+            foreach (slot, entry; names)
+                if (name == entry)
+                {
+                    result.byNode[cast(uint) node] = cast(Slot) slot;
+                    break;
+                }
+    }
+    else
+    {
+        roots.sort!((a, b) => a.bytes[0] != b.bytes[0] ? a.bytes[0] > b.bytes[0] : a.name < b.name);
+        size_t slot;
+        foreach (node; roots)
+        {
+            if (slot == Slot.other)
+                break;
+            if (node.step.kind != StepKind.value || node.role == Role.remainder)
+                continue;
+            result.byNode[node.step.node] = cast(Slot) slot;
+            result.labels[slot] = node.name;
+            result.colours[slot] = typePalette[slot].color;
+            ++slot;
+        }
+    }
+    return result;
+}

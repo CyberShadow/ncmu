@@ -1,0 +1,464 @@
+module ncmu.model.engine;
+
+import ncmu.model.model;
+import ncmu.model.palette : Palette, Slot, slotCount, makePalette;
+import std.algorithm : sort;
+import std.conv : to;
+import std.string : indexOf;
+
+enum StepKind : char { value = 'v', direct = 'd', unknown = 'u' }
+
+struct Step
+{
+    HierarchyId hierarchy;
+    uint node;
+    StepKind kind = StepKind.value;
+}
+
+struct Constraint
+{
+    uint node;
+    StepKind kind = StepKind.value;
+}
+
+struct Part
+{
+    package uint claim = absent;
+    uint[] rows;
+    Bytes bytes;
+
+    bool claimed() const { return claim != absent; }
+    uint factor() const
+    {
+        assert(claimed);
+        return claim;
+    }
+}
+
+struct ChildList
+{
+    Node[][2] order;
+    package Node[string] byStep;
+}
+
+final class Node
+{
+    Node parent;
+    string key;
+    Step step;
+    string name;
+    Role role;
+    ulong prunedCount;
+    Constraint[hierarchyCount] constraints;
+    Part[] parts;
+    Bytes bytes;
+    long[slotCount][2] comp;
+    size_t[2] siblingIndex;
+
+    package ChildList[hierarchyCount] lists;
+    package bool[hierarchyCount] grouped;
+}
+
+final class Engine
+{
+    const Model model;
+    Total total;
+    Palette palette;
+    private Node rootNode;
+    private Slot[] valueSlots;
+    private Slot[] commonSlots;
+
+    this(const Model model, Total total = Total.ram, HierarchyId palette = HierarchyId.type)
+    {
+        this.model = model;
+        this.total = total;
+        auto initial = new Node;
+        initial.parts.length = model.blocks.length;
+        foreach (i, ref block; model.blocks)
+        {
+            initial.parts[i].bytes = block.totals;
+            foreach (a; 0 .. block.totals.length)
+                initial.bytes[a] += block.totals[a];
+        }
+
+        rootNode = initial;
+        if (total == Total.ram)
+        {
+            foreach (node; group(initial, HierarchyId.location))
+                if (node.step.node == model.ram && node.step.kind == StepKind.value)
+                    rootNode = node;
+            if (rootNode is initial)
+            {
+                rootNode = new Node;
+                rootNode.parts.length = model.blocks.length;
+            }
+            rootNode.parent = null;
+            rootNode.step = Step(HierarchyId.location, model.ram);
+            rootNode.key = "";
+            rootNode.constraints[HierarchyId.location] = Constraint(model.ram);
+        }
+        rootNode.name = total == Total.ram ? "RAM" : "RAM + swap";
+        Node[] ranked;
+        if (palette != HierarchyId.type)
+            ranked = total == Total.ram && palette == HierarchyId.location
+                ? [rootNode] : group(rootNode, palette);
+        this.palette = makePalette(model.hierarchies[palette], palette, ranked);
+        prepareColours();
+        summarize(rootNode);
+        if (ranked.length && !exhausted(rootNode, palette))
+            cacheChildren(rootNode, palette, ranked);
+    }
+
+    Node root() { return rootNode; }
+
+    bool exhausted(const Node node, HierarchyId hierarchy) const
+    {
+        auto constraint = node.constraints[hierarchy];
+        auto h = &model.hierarchies[hierarchy];
+        return constraint.kind != StepKind.value || h.terminal[constraint.node] ||
+            h.soleValue[constraint.node] != mixed ||
+            (model.dimensions[h.dimension].hierarchies.length > 1 &&
+                dimensionValue(node, h.dimension) != mixed);
+    }
+
+    ulong pid(const Node node) const
+    {
+        auto value = dimensionValue(node, DimensionId.process);
+        return value >= mixed ? 0 : model.pidValues[value];
+    }
+
+    const(HierarchyId)[] hints(const Node node) const
+    {
+        return model.hierarchies[HierarchyId.type].hints.get(node.constraints[HierarchyId.type].node, null);
+    }
+
+    string kernel(const Node node) const
+    {
+        return model.hierarchies[HierarchyId.type].kernel.get(node.constraints[HierarchyId.type].node, null);
+    }
+
+    private uint dimensionValue(const Node node, DimensionId dimension) const
+    {
+        auto hierarchies = model.dimensions[dimension].hierarchies;
+        auto domain = &model.hierarchies[hierarchies[0]];
+        uint candidate = mixed;
+        size_t active;
+        bool exact;
+        foreach (hierarchy; hierarchies)
+        {
+            auto c = node.constraints[hierarchy];
+            if (c.kind == StepKind.unknown)
+                return absent;
+            if (c.node == 0 && c.kind == StepKind.value)
+                continue;
+            ++active;
+            if (c.kind == StepKind.direct)
+                exact = true;
+            else
+            {
+                auto value = model.hierarchies[hierarchy].soleValue[c.node];
+                if (value == absent || (candidate != mixed && value != mixed && candidate != value))
+                    return absent;
+                if (value != mixed)
+                    candidate = value;
+            }
+        }
+
+        if (active == 0)
+            return domain.soleValue[0];
+        if (active == 1 && !exact)
+            return candidate;
+
+        bool matches(uint value)
+        {
+            foreach (hierarchy; hierarchies)
+            {
+                auto c = node.constraints[hierarchy];
+                auto h = &model.hierarchies[hierarchy];
+                auto mapped = h.valueNode(value);
+                if (c.kind == StepKind.direct ? mapped != c.node
+                    : h.ancestor(mapped, h.depths[c.node]) != c.node)
+                    return false;
+            }
+            return true;
+        }
+
+        if (candidate != mixed)
+            return matches(candidate) ? candidate : absent;
+
+        uint result = absent;
+        foreach (i; 0 .. domain.valueCount)
+        {
+            auto value = cast(uint) i;
+            if (!domain.acceptsValue(value) || !matches(value))
+                continue;
+            if (result != absent)
+                return mixed;
+            result = value;
+        }
+        return result;
+    }
+
+    ChildList children(Node node, HierarchyId hierarchy)
+    {
+        if (node.grouped[hierarchy])
+            return node.lists[hierarchy];
+        if (exhausted(node, hierarchy))
+            return ChildList.init;
+        return cacheChildren(node, hierarchy, group(node, hierarchy));
+    }
+
+    private ChildList cacheChildren(Node node, HierarchyId hierarchy, Node[] grouped)
+    {
+        node.grouped[hierarchy] = true;
+        ChildList result;
+        foreach (child; grouped)
+        {
+            summarize(child);
+            result.byStep[child.key[node.key.length + 1 .. $]] = child;
+        }
+        foreach (account; 0 .. result.order.length)
+        {
+            auto ordered = grouped.dup;
+            ordered.sort!((a, b) => a.bytes[account] != b.bytes[account]
+                ? a.bytes[account] > b.bytes[account]
+                : a.name != b.name ? a.name < b.name : a.key < b.key);
+            foreach (i, child; ordered)
+                child.siblingIndex[account] = i;
+            result.order[account] = ordered;
+        }
+        return node.lists[hierarchy] = result;
+    }
+
+    Node resolve(string key)
+    {
+        auto node = rootNode;
+        while (key.length && key[0] == '\x1f')
+        {
+            key = key[1 .. $];
+            auto separator = key.indexOf('\x1f');
+            auto end = separator < 0 ? key.length : cast(size_t) separator;
+            auto segment = key[0 .. end];
+            if (segment.length == 0)
+                break;
+            Node next;
+            foreach (i, ref h; model.hierarchies)
+                if (segment[0] == hierarchyChar(cast(HierarchyId) i))
+                {
+                    next = children(node, cast(HierarchyId) i).byStep.get(segment, null);
+                    break;
+                }
+            if (next is null)
+                break;
+            node = next;
+            key = key[end .. $];
+        }
+        return node;
+    }
+
+    private char hierarchyChar(HierarchyId hierarchy) const
+    {
+        return "1234675"[hierarchy];
+    }
+
+    private Node[] group(Node node, HierarchyId hierarchy)
+    {
+        auto h = &model.hierarchies[hierarchy];
+        auto parent = node.constraints[hierarchy].node;
+        auto level = h.depths[parent] + 1;
+        Node[uint] groups;
+
+        uint groupKey(uint value)
+        {
+            auto grouped = h.ancestor(h.valueNode(value), level);
+            return grouped == parent ? absent : grouped;
+        }
+
+        void attach(uint group, size_t i, Part part)
+        {
+            auto child = groups.get(group, null);
+            if (child is null)
+            {
+                child = new Node;
+                auto kind = group == absent ? StepKind.direct
+                    : group == mixed ? StepKind.unknown : StepKind.value;
+                auto id = kind == StepKind.value ? group : parent;
+                child.parent = node;
+                child.step = Step(hierarchy, id, kind);
+                child.key = node.key ~ '\x1f' ~ hierarchyChar(hierarchy) ~ id.to!string ~ cast(char) kind;
+                child.name = kind == StepKind.direct ? h.directLabel
+                    : kind == StepKind.unknown ? "<not attributed>" : h.names[id];
+                child.role = kind == StepKind.unknown ? Role.remainder : h.roles[id];
+                child.prunedCount = kind == StepKind.unknown ? 0 : h.prunedCounts[id];
+                child.constraints = node.constraints;
+                child.constraints[hierarchy] = Constraint(id, kind);
+                child.parts.length = model.blocks.length;
+                groups[group] = child;
+            }
+            child.parts[i] = part;
+            foreach (a; 0 .. child.bytes.length)
+                child.bytes[a] += part.bytes[a];
+        }
+
+        foreach (i, part; node.parts)
+        {
+            if (part.bytes == Bytes.init)
+                continue;
+            auto block = &model.blocks[i];
+            auto owner = block.owner[h.dimension];
+            auto factor = &block.factors[owner];
+            auto values = factor.columns[h.dimension];
+
+            if (part.claimed && part.factor != owner)
+            {
+                uint key;
+                bool first = true;
+                foreach (row, value; values)
+                {
+                    if (factor.bytes(row) == Bytes.init)
+                        continue;
+                    auto candidate = groupKey(value);
+                    if (first)
+                    {
+                        key = candidate;
+                        first = false;
+                    }
+                    else if (candidate != key)
+                    {
+                        key = mixed;
+                        break;
+                    }
+                }
+                attach(key, i, part);
+                continue;
+            }
+
+            Part[uint] partitions;
+            void add(uint row)
+            {
+                auto bytes = factor.bytes(row);
+                if (bytes == Bytes.init)
+                    return;
+                auto bucket = groupKey(values[row]);
+                auto target = bucket in partitions;
+                if (target is null)
+                {
+                    partitions[bucket] = Part(owner);
+                    target = bucket in partitions;
+                }
+                target.rows ~= row;
+                foreach (a; 0 .. bytes.length)
+                    target.bytes[a] += bytes[a];
+            }
+
+            if (part.claimed)
+                foreach (row; part.rows)
+                    add(row);
+            else
+                foreach (row; 0 .. values.length)
+                    add(cast(uint) row);
+
+            foreach (group, subset; partitions)
+                attach(group, i, !part.claimed && partitions.length == 1 ? part : subset);
+        }
+        return groups.values;
+    }
+
+    private void prepareColours()
+    {
+        auto h = &model.hierarchies[palette.hierarchy];
+        auto groupByNode = new uint[h.names.length];
+        auto slotByNode = new Slot[h.names.length];
+        groupByNode[0] = 0;
+        slotByNode[0] = Slot.other;
+        foreach (i; 1 .. h.names.length)
+        {
+            auto parent = h.parents[i];
+            auto mapped = cast(uint) i in palette.byNode;
+            if (mapped !is null)
+            {
+                groupByNode[i] = cast(uint) i;
+                slotByNode[i] = *mapped;
+            }
+            else if (h.roles[i] == Role.remainder || slotByNode[parent] == Slot.unknown)
+            {
+                groupByNode[i] = mixed;
+                slotByNode[i] = Slot.unknown;
+            }
+            else if (parent == 0)
+            {
+                groupByNode[i] = cast(uint) i;
+                slotByNode[i] = Slot.other;
+            }
+            else
+            {
+                groupByNode[i] = groupByNode[parent];
+                slotByNode[i] = slotByNode[parent];
+            }
+        }
+
+        auto colourGroups = new uint[h.valueCount];
+        valueSlots.length = h.valueCount;
+        foreach (i; 0 .. h.valueCount)
+        {
+            auto node = h.valueNode(cast(uint) i);
+            colourGroups[i] = groupByNode[node];
+            valueSlots[i] = slotByNode[node];
+        }
+
+        commonSlots.length = model.blocks.length;
+        foreach (i, ref block; model.blocks)
+        {
+            auto factor = &block.factors[block.owner[h.dimension]];
+            uint group = absent;
+            commonSlots[i] = Slot.unknown;
+            foreach (row, value; factor.columns[h.dimension])
+            {
+                if (factor.bytes(row) == Bytes.init)
+                    continue;
+                if (group == absent)
+                {
+                    group = colourGroups[value];
+                    commonSlots[i] = valueSlots[value];
+                }
+                else if (group != colourGroups[value])
+                {
+                    commonSlots[i] = Slot.unknown;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void summarize(Node node)
+    {
+        auto dim = model.hierarchies[palette.hierarchy].dimension;
+        foreach (i, part; node.parts)
+        {
+            if (part.bytes == Bytes.init)
+                continue;
+            auto block = &model.blocks[i];
+            auto owner = block.owner[dim];
+            auto factor = &block.factors[owner];
+            auto values = factor.columns[dim];
+            if (part.claimed && part.factor != owner)
+            {
+                foreach (a; 0 .. part.bytes.length)
+                    node.comp[a][commonSlots[i]] += part.bytes[a];
+                continue;
+            }
+            void add(size_t row)
+            {
+                auto slot = valueSlots[values[row]];
+                node.comp[Accounting.fair][slot] += factor.fair[row];
+                node.comp[Accounting.represented][slot] += factor.represented[row];
+            }
+            if (part.claimed)
+                foreach (row; part.rows)
+                    add(row);
+            else
+                foreach (row; 0 .. values.length)
+                    add(row);
+        }
+    }
+}
