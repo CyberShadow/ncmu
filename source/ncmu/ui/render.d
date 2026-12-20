@@ -135,8 +135,9 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
 
     int listX = geometry.listX;
     int headings = geometry.firstRow - 2;
-    screen.put(listX + 1, headings, 8, "SIZE", muted);
-    screen.put(listX + 9, headings, width - listX - 9, rss ? "MAPPED BYTES" : "SHARE OF VIEW", muted);
+    int sizeEnd = geometry.nameX - 1;
+    screen.put(listX, headings, geometry.barWidth, rss ? "MAPPED BYTES" : "SHARE OF VIEW", muted);
+    screen.put(sizeEnd - 8, headings, 8, "SIZE", muted);
     screen.put(geometry.nameX + 3, headings, geometry.nameWidth - 3, "NAME", muted);
     screen.fill(listX, headings + 1, width - listX, rule);
 
@@ -148,33 +149,36 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
     {
         auto row = rows[i];
         int y = geometry.firstRow + i - state.scroll;
-        auto style = i == state.selected ? selectedRow : Cell.init;
-        screen.fill(listX, y, 8, style);
+        bool selected = i == state.selected;
+        auto style = selected ? selectedRow : Cell.init;
+        screen.fill(listX + geometry.barWidth, y, geometry.nameX - listX - geometry.barWidth, style);
         long value = rss ? row.end - row.start : row.bytes;
         size = rss && row.start < 0 ? "–" : humanSize(value);
         int sizeWidth = cast(int) size.byDchar.walkLength;
-        screen.put(listX + 8 - sizeWidth, y, sizeWidth, size, style);
+        screen.put(sizeEnd - sizeWidth, y, sizeWidth, size, style);
         auto bar = renderRuns(rss ? rssRuns(geometry.barWidth, scale, row.start, row.end) :
             alignedRuns(geometry.barWidth, scale,
             row.start, row.end, row.parentStart, row.parentEnd, row.comp, tree.types,
-            (row.node is null ? row.parent : row.node).unresolved));
+            (row.node is null ? row.parent : row.node).unresolved), selected);
         foreach (j, cell; bar)
-            screen.at(listX + 9 + cast(int) j, y) = Cell(cell.glyph, cell.fg, cell.bg);
+            screen.at(listX + cast(int) j, y) = Cell(cell.glyph, cell.fg, cell.bg);
 
+        auto treeStyle = muted;
+        treeStyle.bg = style.bg;
         int x = geometry.nameX;
         int indent = min(row.depth - 1, (geometry.nameWidth - 6) / 2);
         foreach (level; 0 .. indent)
         {
             bool guide = level < 64 && (row.guides & (1UL << level)) != 0;
-            screen.put(x, y, 2, guide ? "│ " : "  ", muted);
+            screen.put(x, y, 2, guide ? "│ " : "  ", treeStyle);
             x += 2;
         }
-        screen.put(x, y, 2, indent < row.depth - 1 ? "… " : row.lastSibling ? "└─" : "├─", muted);
+        screen.put(x, y, 2, indent < row.depth - 1 ? "… " : row.lastSibling ? "└─" : "├─", treeStyle);
         x += 2;
         immutable string[3] markers = ["  ", "▸ ", "▾ "];
-        screen.put(x, y, 2, markers[row.marker], muted);
+        screen.put(x, y, 2, markers[row.marker], treeStyle);
         x += 2;
-        if (i != state.selected && row.node !is null &&
+        if (!selected && row.node !is null &&
             (row.node.role == Role.pruned || row.node.role == Role.outside))
             style.fg = MUTED;
         screen.fill(x, y, width - x, style);

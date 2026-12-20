@@ -909,8 +909,8 @@ unittest
     import std.json : JSONValue, parseJSON;
     import ncmu.model.json : parseModel;
     import ncmu.model.model : Axis, TreeId;
-    import ncmu.model.palette : MUTED;
-    import ncmu.view.bars : renderRuns, rssRuns;
+    import ncmu.model.palette : MUTED, TRACK;
+    import ncmu.view.bars : BarCell, renderRuns, rssRuns;
 
     auto document = parseJSON(readText("tests/fixtures/model.json"));
     document["trees"]["ram"]["processes_ppid_fair"] = parseJSON(`{
@@ -942,7 +942,7 @@ unittest
         assert(collapsed.rows.map!(row => row.name).array == ["anchor", "branch", "gap", "sibling"]);
         auto gapRow = collapsed.rows[2];
         assert(gapRow.marker == Marker.collapsed && gapRow.start == -1 && gapRow.end == -1);
-        assert(renderRuns(rssRuns(1, 100, gapRow.start, gapRow.end)).length == 0);
+        assert(renderRuns(rssRuns(1, 100, gapRow.start, gapRow.end)) == [BarCell(' ', TRACK, TRACK)]);
 
         expansion.showPrefix(gapRow.node, 1, rssMeasure);
         auto opened = flatten(root, expansion, rssMeasure);

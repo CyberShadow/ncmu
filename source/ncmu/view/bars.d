@@ -1,7 +1,7 @@
 module ncmu.view.bars;
 
 import ncmu.model.model : TypeInfo;
-import ncmu.model.palette : Color, MUTED, PARENT_SPAN, TRACK;
+import ncmu.model.palette : Color, MUTED, PARENT_SPAN, SELECTED_PARENT_SPAN, SELECTED_TRACK, TRACK;
 
 struct BarCell
 {
@@ -101,9 +101,12 @@ BarRun[] rssRuns(int width, long scale, long start, long end)
 
     assert(width >= 0);
     BarRun[] runs;
-    if (start < 0)
-        return runs;
     int eighths = 8 * width;
+    if (start < 0)
+    {
+        runs.appendRun(eighths, TRACK);
+        return runs;
+    }
     int left = cast(int) mapPosition(start, eighths, scale);
     int right = cast(int) mapPosition(end, eighths, scale);
     if (width > 0 && end > start && left == right)
@@ -117,7 +120,7 @@ BarRun[] rssRuns(int width, long scale, long start, long end)
     return runs;
 }
 
-BarCell[] renderRuns(const(BarRun)[] runs)
+BarCell[] renderRuns(const(BarRun)[] runs, bool selected = false)
 {
     import std.algorithm : any, min;
 
@@ -167,7 +170,22 @@ BarCell[] renderRuns(const(BarRun)[] runs)
     if (fallbackCoverage > 0 &&
         !cells.any!(cell => isPainted(cell.bg) || (cell.glyph != ' ' && isPainted(cell.fg))))
         cells[fallbackCell].bg = fallbackColor;
+    if (selected)
+        foreach (ref cell; cells)
+        {
+            cell.fg = selectedColor(cell.fg);
+            cell.bg = selectedColor(cell.bg);
+        }
     return cells;
+}
+
+private Color selectedColor(Color color)
+{
+    if (color == TRACK)
+        return SELECTED_TRACK;
+    if (color == PARENT_SPAN)
+        return SELECTED_PARENT_SPAN;
+    return color;
 }
 
 private bool isPainted(Color color)
@@ -264,7 +282,11 @@ unittest
     auto longBar = rssRuns(4, 32, 8, 24);
     assert(shortBar == [BarRun(8, TRACK), BarRun(16, MUTED), BarRun(32, TRACK)]);
     assert(longBar == [BarRun(8, TRACK), BarRun(24, MUTED), BarRun(32, TRACK)]);
-    assert(renderRuns(rssRuns(4, 32, -1, -1)).length == 0);
+    auto missing = rssRuns(4, 32, -1, -1);
+    assert(missing == [BarRun(32, TRACK)]);
+    assert(renderRuns(missing, true) ==
+        [BarCell(' ', SELECTED_TRACK, SELECTED_TRACK), BarCell(' ', SELECTED_TRACK, SELECTED_TRACK),
+         BarCell(' ', SELECTED_TRACK, SELECTED_TRACK), BarCell(' ', SELECTED_TRACK, SELECTED_TRACK)]);
     assert(renderRuns(rssRuns(1, 1000, 500, 503)) == [BarCell('▌', TRACK, MUTED)]);
     assert(rssRuns(40, long.max, 0, long.max) == [BarRun(320, MUTED)]);
 }

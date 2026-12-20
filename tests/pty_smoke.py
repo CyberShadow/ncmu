@@ -87,14 +87,14 @@ class Terminal:
 
     def selected(self, row, name, size):
         line = self.screen.display[row]
-        assert line[30:38] == size, line
-        assert line[39:].rstrip().endswith(name), line
+        assert line[48:56] == size, line
+        assert line[57:].rstrip().endswith(name), line
         cells = self.screen.buffer[row]
         # xterm index 237 is the palette's selection background.
-        assert cells[30].bg == cells[len(line.rstrip()) - len(name)].bg == "3a3a3a", line
+        assert all(cells[x].bg == "3a3a3a" for x in range(47, len(line))), line
 
     def has_tree_row(self, name):
-        return any(line[39:].rstrip().endswith(name) for line in self.screen.display[8:-5])
+        return any(line[57:].rstrip().endswith(name) for line in self.screen.display[8:-5])
 
 
 def set_size(fd, width, height):
@@ -146,16 +146,22 @@ def navigation(binary, fixture):
         screen = terminal.screen
         assert screen.display[1].startswith(" [1 Type]"), screen.display[1]
         terminal.breadcrumb("RAM", "6.05 KiB")
+        headings = screen.display[6]
+        assert headings[30:47].strip() == "SHARE OF VIEW", headings
+        assert headings[48:56].strip() == "SIZE", headings
+        assert headings[60:].strip() == "NAME", headings
         terminal.selected(8, "Free", "4.00 KiB")
-        # xterm indexes 103 (Free) and 239 (parent span), decoded by pyte.
-        assert screen.buffer[8][39].bg == "8787af"
-        edge = screen.buffer[8][50]
-        assert (edge.data, edge.fg, edge.bg) == ("▎", "8787af", "4e4e4e"), edge
+        # xterm indexes 103 (Free) and 240 (selected parent span), decoded by pyte.
+        assert screen.buffer[8][30].bg == "8787af"
+        edge = screen.buffer[8][41]
+        assert (edge.data, edge.fg, edge.bg) == ("▎", "8787af", "585858"), edge
         assert terminal.has_tree_row("fixture filesystem")
 
         terminal.key(b"j")
         terminal.selected(9, "Cached files", "1.95 KiB")
-        assert screen.buffer[8][30].bg != "3a3a3a"
+        assert screen.buffer[8][30].bg == "8787af"
+        assert screen.buffer[8][41].bg == "4e4e4e"
+        assert screen.buffer[8][48].bg == "121212"
 
         terminal.key(b" ")
         assert not terminal.has_tree_row("fixture filesystem")
@@ -282,13 +288,29 @@ def navigation(binary, fixture):
 def indexed_colors(binary, fixture):
     with run(binary, fixture, colorterm="truecolor") as terminal:
         terminal.frame()
+        terminal.key(b"j")
         terminal.quit()
         sgr = re.findall(rb"\x1b\[([\d:;]+)m", terminal.output)
-        for indexed in (b"38;5;103", b"48;5;103", b"48;5;239"):
+        for indexed in (b"38;5;103", b"48;5;103", b"48;5;239", b"48;5;240"):
             assert any(re.search(rb"(?:^|;)" + indexed + rb"(?:;|$)", code) for code in sgr), (
                 indexed, sgr
             )
         assert not any(re.search(rb"(?:^|;)[34]8(?:;2(?:;|$)|:2:)", code) for code in sgr), sgr
+
+
+def ansi_colors(binary, fixture):
+    with run(binary, fixture, TERM="xterm") as terminal:
+        terminal.frame()
+        screen = terminal.screen
+        edge = screen.buffer[8][41]
+        assert (edge.data, edge.fg, edge.bg) == ("▎", "white", "black"), edge
+        assert screen.buffer[8][48].bg == "blue"
+        terminal.key(b"j")
+        edge = screen.buffer[8][41]
+        assert (edge.data, edge.fg, edge.bg) == ("▎", "white", "green"), edge
+        terminal.quit()
+        sgr = re.findall(rb"\x1b\[([\d:;]+)m", terminal.output)
+        assert not any(re.search(rb"(?:^|;)[34]8[;:]", code) for code in sgr), sgr
 
 
 def terminal_hangup(binary, fixture):
@@ -339,6 +361,7 @@ if __name__ == "__main__":
     binary, fixture = sys.argv[1:]
     navigation(binary, fixture)
     indexed_colors(binary, fixture)
+    ansi_colors(binary, fixture)
     terminal_hangup(binary, fixture)
     kernel_size(binary, fixture)
     monochrome(binary, fixture)

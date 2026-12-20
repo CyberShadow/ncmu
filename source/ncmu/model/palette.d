@@ -15,9 +15,11 @@ enum Color RULE = Color(238, 7);
 enum Color PANEL = Color(234, 0);
 enum Color HEADER = Color(235, 0);
 enum Color ACTIVE = Color(237, 4);
-enum Color TRACK = Color(236, 0);
+enum Color TRACK = Color(234, 0);
+enum Color SELECTED_TRACK = Color(237, 2);
 enum Color ACCENT = Color(153, 7);
 enum Color PARENT_SPAN = Color(239, 2);
+enum Color SELECTED_PARENT_SPAN = Color(240, 0);
 
 immutable TypeInfo[] typePalette = [
     TypeInfo("Btrfs metadata", Color(69, 4), false, "Btrfs metadata"),

@@ -8,7 +8,7 @@ version (unittest)
 
     import ncmu.model.json : parseModel;
     import ncmu.model.model : Axis, Tree, TreeId;
-    import ncmu.model.palette : ACTIVE, BG, PARENT_SPAN, TRACK, Color;
+    import ncmu.model.palette : ACTIVE, BG, Color;
     import ncmu.ui.cells : CellBuffer, initLocale;
     import ncmu.ui.render : Geometry, render;
     import ncmu.view.layout : Marker, Row;
@@ -102,19 +102,15 @@ unittest // The initial 100×30 frame matches the synthetic snapshot.
     assert(screen.textAt(1, 0, 100).strip == "[1 Type]  2 Units  3 Processes  4 Files");
     assert(screen.textAt(3, 0, 30).strip == "RAM");
     assert(screen.textAt(3, 90, 100).strip == "6.05 KiB");
-    assert(screen.textAt(8, 30, 38) == "4.00 KiB");
-    assert(screen.textAt(8, 60, 100).strip == "Free");
-    assert(screen.textAt(9, 30, 38) == "1.95 KiB");
-    assert(screen.at(30, 8).bg == ACTIVE && screen.at(61, 8).bg == ACTIVE);
-    assert(screen.at(30, 9).bg == BG);
-
-    enum free = Color(103, 7);
-    assert(screen.textAt(8, 39, 56) == "           ▎     ");
-    foreach (x; 39 .. 50)
-        assert(screen.at(x, 8).fg == TRACK && screen.at(x, 8).bg == free);
-    assert(screen.at(50, 8).fg == free && screen.at(50, 8).bg == PARENT_SPAN);
-    foreach (x; 51 .. 56)
-        assert(screen.at(x, 8).bg == PARENT_SPAN);
+    assert(screen.textAt(6, 30, 47).strip == "SHARE OF VIEW");
+    assert(screen.textAt(6, 48, 56).strip == "SIZE");
+    assert(screen.textAt(6, 60, 100).strip == "NAME");
+    assert(screen.textAt(8, 47, 57) == " 4.00 KiB ");
+    assert(screen.textAt(8, 57, 100).strip == "├─  Free");
+    assert(screen.textAt(9, 48, 56) == "1.95 KiB");
+    foreach (x; 47 .. screen.width)
+        assert(screen.at(x, 8).bg == ACTIVE);
+    assert(screen.at(48, 9).bg == BG);
 
     assert(screen.textAt(6, 0, 29).strip == "SELECTED");
     assert(screen.textAt(7, 0, 29).strip == "Free");
@@ -330,6 +326,43 @@ unittest // A page also includes the last child when it would leave a singleton 
 }
 
 
+unittest // Moving the selection changes the bar backgrounds and preserves the painted segments.
+{
+    initLocale();
+    auto model = fixture();
+    auto view = Navigation(model.trees[TreeId("ram", Axis.type)]);
+    enum free = Color(103, 7);
+    enum track = Color(234, 0);
+    enum parentSpan = Color(239, 2);
+    enum selectedTrack = Color(237, 2);
+    enum selectedParentSpan = Color(240, 0);
+
+    auto freeSelected = render(model, view.tree, view.state, view.rows, view.geometry);
+    view.press(Navigate.down);
+    auto cacheSelected = render(model, view.tree, view.state, view.rows, view.geometry);
+
+    assert(freeSelected.textAt(8, 30, 47) == "           ▎     ");
+    assert(cacheSelected.textAt(8, 30, 47) == freeSelected.textAt(8, 30, 47));
+    foreach (x; 30 .. 41)
+    {
+        assert(freeSelected.at(x, 8).fg == selectedTrack && freeSelected.at(x, 8).bg == free);
+        assert(cacheSelected.at(x, 8).fg == track && cacheSelected.at(x, 8).bg == free);
+    }
+    assert(freeSelected.at(41, 8).fg == free && freeSelected.at(41, 8).bg == selectedParentSpan);
+    assert(cacheSelected.at(41, 8).fg == free && cacheSelected.at(41, 8).bg == parentSpan);
+    foreach (x; 42 .. 47)
+    {
+        assert(freeSelected.at(x, 8).bg == selectedParentSpan);
+        assert(cacheSelected.at(x, 8).bg == parentSpan);
+    }
+    // Cached files starts in a partial cell with the parent tint on the left.
+    assert(freeSelected.at(41, 9).fg == parentSpan);
+    assert(cacheSelected.at(41, 9).fg == selectedParentSpan);
+    assert(cacheSelected.at(41, 9).bg == freeSelected.at(41, 9).bg);
+    assert(cacheSelected.at(59, 9).glyph == '▾' && cacheSelected.at(59, 9).bg == ACTIVE);
+}
+
+
 unittest // A paging row inherits hatching from its unresolved parent.
 {
     import std.algorithm : countUntil;
@@ -349,7 +382,7 @@ unittest // A paging row inherits hatching from its unresolved parent.
     assert(view.rows[position].parent.unresolved);
     auto screen = render(model, tree, view.state, view.rows, geometry);
     auto row = geometry.firstRow + cast(int) position;
-    auto barStart = geometry.listX + 9;
+    auto barStart = geometry.listX;
     assert(screen.textAt(row, barStart, barStart + geometry.barWidth).any!(ch => ch == '░'));
 }
 
@@ -968,7 +1001,7 @@ unittest // A missing path falls back to its deepest surviving ancestor.
     assert(index >= 0 && rows[index].marker == Marker.expanded);
 }
 
-unittest // RSS draws a neutral overlapping bar for a process and omits unavailable RSS.
+unittest // RSS draws a neutral overlapping bar and leaves a full track when RSS is unavailable.
 {
     initLocale();
     auto model = fixture();
@@ -985,21 +1018,21 @@ unittest // RSS draws a neutral overlapping bar for a process and omits unavaila
     assert(screen.textAt(0, 0, 100).strip ==
         "ncmu  Expanded tree  RAM · everything they use · Snapshot 2000-01-01T00:00:00Z");
     assert(screen.textAt(2, 0, 100).strip == "overlapping, don't add up");
-    assert(screen.textAt(6, 39, 56).strip == "MAPPED BYTES");
-    assert(screen.textAt(8, 30, 38).strip == "28 B");
+    assert(screen.textAt(6, 30, 47).strip == "MAPPED BYTES");
+    assert(screen.textAt(8, 48, 56) == "    28 B");
     assert(screen.textAt(8, 57, 100).strip == "├─  fixture-beta (102)");
-    assert(screen.textAt(8, 39, 56) == "               ▉ ");
-    foreach (x; 39 .. 54)
+    assert(screen.textAt(8, 30, 47) == "               ▉ ");
+    foreach (x; 30 .. 45)
         assert(screen.at(x, 8).bg == MUTED);
-    assert(screen.at(54, 8).fg == MUTED && screen.at(54, 8).bg == TRACK);
-    assert(screen.at(55, 8).bg == TRACK);
+    assert(screen.at(45, 8).fg == MUTED && screen.at(45, 8).bg == Color(237, 2));
+    assert(screen.at(46, 8).bg == Color(237, 2));
 
     auto missing = rows.countUntil!(row => row.name == "<not used by any process>");
     assert(missing >= 0);
     auto y = geometry.firstRow + cast(int) missing;
-    assert(screen.textAt(y, 30, 38).strip == "–");
-    foreach (x; 39 .. 56)
-        assert(screen.at(x, y).bg == BG);
+    assert(screen.textAt(y, 48, 56) == "       –");
+    foreach (x; 30 .. 47)
+        assert(screen.at(x, y).glyph == ' ' && screen.at(x, y).bg == Color(234, 0));
 }
 
 unittest // A selected process shows each accounting's value in the left panel.
