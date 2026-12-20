@@ -6,7 +6,7 @@ its composition and share of the current view, followed by its size and name.
 A marker at the right edge of the bar identifies the selected row even when
 the bar is full. The terminal must support at least eight colours.
 
-Build with Nix and run the resulting binary against a schema v2 model
+Build with Nix and run the resulting binary against a schema v3 model
 produced by the [data preparation tools](tools/README.md).
 
 ```sh
@@ -19,8 +19,27 @@ Use ↑/↓ or `j`/`k` to select a row. Space toggles expansion.
 → or `l` expands a row or selects its first child. ← or `h` folds a
 row or selects its parent. Enter opens the selected subtree as the new
 view root. Esc, Backspace, and `q` return to the previous root and
-reselect the row you opened. At the top, `q` quits.
+select its root row. At the top, `q` quits.
 Use Tab to toggle the details panel and `?` for help.
+
+Press `1`–`7` to split the selected row by Type, Location, Unit,
+Process (parent tree), Program (program then PID), File, or State (clean,
+dirty, or writeback). Children inherit the split. When it runs out of levels,
+a Type hint can continue in another dimension. The first row is the current
+view root and can be split like any other row.
+
+Press `s` for RAM or RAM + swap. The combined view includes the physical RAM
+used by zswap and the logical size of its swapped data. Press `a` to switch
+between fair share, which divides shared pages among their users, and
+represented, which assigns a page to one selected mapping process. Each
+accounting adds up within the view. RSS and swap references in the details
+panel can overlap across processes.
+
+Press `c` to cycle the colouring dimension. The legend names the colours.
+Hatching marks unknown attribution. A `<not attributed>` row appears when
+the source measured the requested dimension separately from an earlier
+split and cannot assign the bytes to a single group. The row preserves those
+bytes in the total.
 
 Each view starts with an automatic expansion that fits the window.
 The tree keeps its expansion and scrolls as you move through longer lists.
