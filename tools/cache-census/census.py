@@ -7,12 +7,19 @@ import json
 import os
 import re
 import resource
+import runpy
 import stat
 import sys
 import time
 
 from drgn import FaultError, Object, Program, TypeKind, container_of
 from drgn.helpers.linux.kallsyms import load_vmlinux_kallsyms
+
+
+# The capture runs with Python -I, so its script directory is not on sys.path.
+_summary = runpy.run_path(os.path.join(os.path.dirname(__file__), "summarize.py"))
+dentry_objects = _summary["dentry_objects"]
+print_summary = _summary["print_summary"]
 
 
 INODE_CACHES = {
@@ -142,10 +149,6 @@ def slab_coverage(snapshots, attributed):
     return coverage
 
 
-def dentry_objects(counts):
-    return counts["positive"] + counts["negative"] + counts["cursors"]
-
-
 def dentry_layout(prog, dentry):
     singly_linked = (dentry.has_member("d_children") and dentry.has_member("d_sib")
                      and not dentry.has_member("d_subdirs") and not dentry.has_member("d_child"))
@@ -210,10 +213,6 @@ class DentrySubtree:
             self.best, child.best = child.best, self.best
         for item in child.best:
             keep_ranked(self.best, top, item)
-
-
-def display(text):
-    return ascii(text)[1:-1]
 
 
 def xa_is_node(entry):
@@ -1039,79 +1038,6 @@ class Census:
         return report
 
 
-def print_slabs(report):
-    slabs = report["slabs"]
-    print(f"{'Slab':26} {'Objects':>12} {'Start bytes':>14} {'Start %':>10} "
-          f"{'End bytes':>14} {'End %':>10}")
-    for name, row in slabs["coverage"].items():
-        count = row["attributed_objs"]
-        fields = [f"{display(name):26}", f"{count:12,}" if count is not None else f"{'disabled':>12}"]
-        for when in ("start", "end"):
-            sample = row[when]
-            if sample is None:
-                fields.extend((f"{'-':>14}", f"{'-':>10}"))
-            else:
-                fraction = sample["fraction"]
-                fields.extend((f"{sample['attributed_bytes']:14,}",
-                               f"{fraction:10.2%}" if fraction is not None else f"{'-':>10}"))
-        print(" ".join(fields))
-    if slabs["unmapped_inode_fs"]:
-        print(f"Unmapped inode filesystems {dict(slabs['unmapped_inode_fs'])!a}")
-
-    dentry_size = slabs["slabinfo"][0]["dentry"]["objsize"] or 0
-    supers = []
-    roots = []
-    for sb in report["superblocks"]:
-        ident = sb["superblock"]
-        inode = sb["inode_slab"]
-        dentry = sb.get("dentries")
-        total = dentry["total"] if dentry is not None else Counter()
-        dentry_bytes = dentry_objects(total) * dentry_size
-        supers.append((dentry_bytes + (inode["attributed_bytes"] or 0), ident, sb["fs"], sb["id"]))
-        dentry_roots = dentry["btrfs_roots"] if dentry is not None else {}
-        for root in inode["btrfs_roots"].keys() | dentry_roots.keys():
-            counts = dentry_roots.get(root, Counter())
-            size = dentry_objects(counts) * dentry_size
-            size += inode["btrfs_roots"].get(root, {}).get("attributed_bytes") or 0
-            roots.append((size, ident, root))
-    for size, ident, fs, name in heapq.nlargest(10, supers):
-        print(f"VFS superblock {ident} {display(fs)} {name!a}: {size:,} attributed bytes")
-    for size, ident, root in heapq.nlargest(10, roots):
-        print(f"VFS superblock {ident} Btrfs root {root}: {size:,} attributed bytes")
-    if "dentries" in report:
-        dentries = report["dentries"]
-        for row in dentries["top_dirs"][:10]:
-            label = (display(row["path"]) if row["path"] is not None
-                     else f"superblock {row['superblock']} ({row['path_status']})")
-            print(f"Directory {label}: {row['attributed_bytes']:,} bytes, "
-                  f"{row['positive']:,} positive and {row['negative']:,} negative dentries, "
-                  f"{row['cursors']:,} cursors, {row['inodes']:,} inodes")
-        print(f"Examined {dentries['inspected']:,} dentries in {dentries['seconds']:.3f}s "
-              f"({dentries['dentries_per_second']:,.0f} dentries/s)", file=sys.stderr)
-
-
-def print_xarray(report):
-    xa = report["xarray"]
-    ranked = sorted(report["superblocks"], key=lambda sb: sb["xarray"]["nodes"], reverse=True)
-    for sb in ranked[:10]:
-        if sb["xarray"]["nodes"]:
-            print(f"XArray {display(sb['fs'])} {sb['id']!a}: {sb['xarray']['nodes']:,} mapping nodes")
-    roots = ((nodes, sb["superblock"], root)
-             for sb in report["superblocks"]
-             for root, nodes in sb["xarray"]["btrfs_roots"].items())
-    for nodes, sb, root in heapq.nlargest(10, roots):
-        print(f"XArray superblock {sb} Btrfs root {root}: {nodes:,} nodes")
-    for sb in ranked:
-        for label, tree in sb["xarray"]["other_trees"].items():
-            print(f"XArray {sb['id']!a} {label} ({tree['member']}): {tree['counts']}")
-    print(f"XArray swap cache: {xa['swap_cache']}")
-    for row in xa["top_inodes"][:10]:
-        print(f"XArray superblock {row['superblock']} inode {row['inode']}: "
-              f"{row['nodes']:,} nodes, {display(row['path'] or row['path_status'])}")
-    print(f"XArray walked {xa['nodes_inspected']:,} nodes in {xa['seconds']:.3f}s "
-          f"({xa['nodes_per_second']:,.0f} nodes/s)", file=sys.stderr)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output")
@@ -1142,7 +1068,6 @@ def main():
     os.environ.pop("DRGN_PLUGINS", None)
     os.environ["DRGN_DISABLE_PLUGINS"] = "*"
     os.setpriority(os.PRIO_PROCESS, 0, 19)
-    started = time.monotonic()
     captured_at = datetime.now(timezone.utc).isoformat()
     budget = args.xa_node_budget if args.xarray else None
     dentry_budget = args.dentry_budget if args.dentries else None
@@ -1152,23 +1077,7 @@ def main():
                    "w", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")
-    for key, row in report["coverage"].items():
-        print(f"{key:7} {row['inode_bytes'] / 2**30:9.3f} GiB inode-backed, "
-              f"{row['top_path_bytes'] / 2**30:9.3f} GiB with a top-inode path; "
-              f"inode coverage start/end {row['inode_percent']}")
-    for sb in report["superblocks"]:
-        if sb["fs"] == "btrfs":
-            pages = sb["btrfs_tree_pages"]
-            size = f"{pages * report['page_size'] / 2**20:.1f} MiB" if pages is not None else "unknown"
-            print(f"Btrfs {sb['id']!a} ({sb['device']}) tree cache {size}")
-        if sb["kind"] == "internal_shmem":
-            for origin, pages in sb["internal_shmem_pages"].items():
-                print(f"Internal shmem {origin}: {pages * report['page_size'] / 2**20:.1f} MiB")
-    print_slabs(report)
-    if args.xarray:
-        print_xarray(report)
-    print(f"{report['inodes_visited']:,} inodes, {report['inodes_per_second']:,.0f}/s, "
-          f"{time.monotonic() - started:.2f}s wall, gaps {dict(report['gaps'])}")
+    print_summary(report)
 
 
 if __name__ == "__main__":

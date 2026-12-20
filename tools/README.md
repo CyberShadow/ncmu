@@ -44,6 +44,14 @@ Run the synthetic model checks with
 
 See [the model schema](memory-model/SCHEMA.md) for field definitions.
 
+Replay the stdout summary from a saved census report with standard Python.
+The report determines which optional tables appear and supplies the recorded
+scan time. The summarizer needs neither drgn nor kernel access.
+
+```sh
+python3 -IB tools/cache-census/summarize.py ./-/cache-census.json
+```
+
 Run the census VM tests on the configured KVM builder.
 
 ```sh

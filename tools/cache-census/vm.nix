@@ -1,4 +1,10 @@
 { pkgs, kernelPackages, python, copyMethod ? "copy_from_vm" }:
+let
+  censusScripts = pkgs.linkFarm "ncmu-cache-census" [
+    { name = "census.py"; path = ./census.py; }
+    { name = "summarize.py"; path = ./summarize.py; }
+  ];
+in
 pkgs.testers.runNixOSTest {
   name = "ncmu-drgn-census-${kernelPackages.kernel.version}";
   nodes.machine = {
@@ -20,8 +26,8 @@ pkgs.testers.runNixOSTest {
     machine.succeed("btrfs subvolume create /btrfs/subvol; mkdir /subvol; mount -o subvol=subvol /dev/vdb /subvol")
     machine.succeed("mount -o remount,huge=never /dev/shm")
     machine.succeed("mkdir /ramfs; mount -t ramfs ramfs /ramfs")
-    print(machine.succeed("${python}/bin/python -IB ${./workload.py} ${python}/bin/python ${./census.py}"))
-    machine.succeed("strace -qq -f -e trace=open,openat,openat2,creat,ptrace,init_module,finit_module,delete_module,unlink,unlinkat,ioprio_set,setpriority -o /tmp/census.trace ionice -c3 ${python}/bin/python -IB ${./census.py} --xarray --dentries --top 5 --top-xa 5 --top-dirs 5 /tmp/audit.json")
+    print(machine.succeed("${python}/bin/python -IB ${./workload.py} ${python}/bin/python ${censusScripts}/census.py ${pkgs.python3}/bin/python3"))
+    machine.succeed("strace -qq -f -e trace=open,openat,openat2,creat,ptrace,init_module,finit_module,delete_module,unlink,unlinkat,ioprio_set,setpriority -o /tmp/census.trace ionice -c3 ${python}/bin/python -IB ${censusScripts}/census.py --xarray --dentries --top 5 --top-xa 5 --top-dirs 5 /tmp/audit.json")
     trace = machine.succeed("cat /tmp/census.trace")
     assert '"/proc/kcore", O_RDONLY' in trace
     assert '"/proc/slabinfo", O_RDONLY' in trace

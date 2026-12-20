@@ -10,7 +10,7 @@ import time
 
 MADV_PAGEOUT = 21  # Linux UAPI. The pinned Python mmap omits it.
 
-python, census = sys.argv[1:]
+python, census, summary_python = sys.argv[1:]
 page_size = os.sysconf("SC_PAGE_SIZE")
 payload = os.urandom(16 * 1024 * 1024)
 
@@ -80,9 +80,17 @@ def churn():
 def sample(name, *options):
     path = f"/tmp/{name}.json"
     command = ["ionice", "-c", "3", python, "-IB", census, *options, path]
-    summary = subprocess.run(command, check=True, timeout=180,
-                             stdout=subprocess.PIPE, text=True).stdout
+    captured = subprocess.run(command, check=True, timeout=180, capture_output=True)
+    sys.stderr.buffer.write(captured.stderr)
+    summary = captured.stdout.decode("ascii")
     print(summary, end="")
+    if name in ("without-xarray", "baseline", "churn"):
+        summarize = os.path.join(os.path.dirname(census), "summarize.py")
+        replay = subprocess.run([summary_python, "-IB", summarize, path], check=True,
+                                timeout=10, capture_output=True)
+        assert replay.stdout == captured.stdout, (name, captured.stdout, replay.stdout)
+        # Capture also prints live progress on stderr before the timing summary.
+        assert captured.stderr.endswith(replay.stderr), (name, captured.stderr, replay.stderr)
     with open(path) as stream:
         report = json.load(stream)
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
