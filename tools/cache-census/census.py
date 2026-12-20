@@ -1,6 +1,6 @@
 """Best-effort live page-cache census. Run with the pinned drgn Python."""
 import argparse
-from collections import Counter
+from collections import Counter, namedtuple
 from datetime import datetime, timezone
 import heapq
 import json
@@ -54,7 +54,9 @@ SLAB_CACHES = set(INODE_CACHES.values()) | {
     "inode_cache", "dentry", "radix_tree_node", "btrfs_extent_buffer",
 }
 DCACHE_DISCONNECTED = 1 << 5
+LOCKREF_DEAD = -128
 DENTRY_COUNTS = ("positive", "negative", "inodes", "cursors")
+DentryState = namedtuple("DentryState", "dentry sb parent anchor seq inode")
 PATH_DEPTH = 4096
 XA_ZERO_ENTRY = (257 << 2) | 2
 
@@ -478,7 +480,7 @@ class Census:
             require(value(array.xa_head) == head)
             return dict(nodes=nodes, entries=entries, values=values)
         except (FaultError, Changed) as exc:
-            self.gap(where, failure(exc))
+            self.gap(where, "fault" if isinstance(exc, FaultError) else "changed")
             return None
         finally:
             self.xa_seconds += time.monotonic() - started
@@ -686,55 +688,91 @@ class Census:
             self.gap("dentry_lru", failure(exc))
             return None
 
-    def dentry_counts(self, dentry, sb, parent, btrfs, inherited_root):
-        require(value(dentry.d_sb) == sb and value(dentry.d_parent) == parent)
+    def attached(self, dentry, sb, anchor):
+        """Check root membership. Child-list backlinks are checked by the iterator."""
+        if anchor is None:
+            return True
+        if anchor == "primary":
+            return value(sb.s_root) == value(dentry)
+        assert anchor == "alternate"
+        link = dentry.d_hash if self.roots_bl else dentry.d_sib
+        previous = link.pprev.read_()
+        if not value(previous):
+            return False
+        forward = value(previous[0])
+        return (forward & ~1 if self.roots_bl else forward) == address(link)
+
+    def observe(self, dentry, sb, parent, anchor, btrfs, inherited_root):
+        """G1: classify a live, owned, attached dentry within an even seqcount bracket.
+
+        R3: death after observation is allowed. R5: sequential kcore reads
+        assume kernel store ordering. R6: inode alias, mode and root fields
+        and the disconnected bit have weaker guarantees than dentry fields.
+        R7: cursors are separately counted, and in-lookup entries are negative.
+        """
+        seq = value(dentry.d_seq.seqcount.sequence)
+        require(not seq & 1)
+        require(value(dentry.d_lockref.count) != LOCKREF_DEAD, "dead")
+        flags = value(dentry.d_flags)
+        observed_parent = value(dentry.d_parent)
+        owner = value(dentry.d_sb)
         inode = dentry.d_inode.read_()
-        cursor = bool(value(dentry.d_flags) & self.dentry_cursor)
+        cursor = bool(flags & self.dentry_cursor)
         root = inherited_root
         directory = first_alias = False
-        if value(inode):
-            require(value(inode.i_sb) == sb)
+        positive = int(bool(value(inode)))
+        if positive:
+            inode_owner = value(inode.i_sb)
             directory = stat.S_ISDIR(value(inode.i_mode))
             alias = dentry.d_alias if self.d_alias_member == "d_alias" else dentry.d_u.d_alias
             first_alias = value(inode.i_dentry.first) == address(alias)
             if btrfs:
                 root = self.btrfs_root_id(inode)
-            require(value(inode.i_sb) == sb)
-        require(value(dentry.d_inode) == value(inode) and value(dentry.d_parent) == parent
-                and value(dentry.d_sb) == sb
-                and bool(value(dentry.d_flags) & self.dentry_cursor) == cursor)
-        positive = int(bool(value(inode)))
+        require(owner == value(sb) and observed_parent == parent
+                and (not positive or inode_owner == owner))
         require(not (positive and cursor))
+        require(self.attached(dentry, sb, anchor), "detached")
+        require(value(dentry.d_seq.seqcount.sequence) == seq)
+        state = DentryState(dentry, sb, parent, anchor, seq, value(inode))
         counts = (positive, int(not positive and not cursor), int(first_alias), int(cursor))
-        return counts, root, directory, value(inode)
+        return state, counts, root, directory, bool(flags & DCACHE_DISCONNECTED)
 
-    def validate_directory(self, dentry, sb, parent, inode, sequence):
-        require(value(dentry.d_parent) == parent and value(dentry.d_sb) == sb)
-        current_inode = dentry.d_inode.read_()
-        require(value(current_inode) == inode and value(current_inode.i_sb) == sb
-                and stat.S_ISDIR(value(current_inode.i_mode)))
-        require(not sequence & 1 and value(dentry.d_seq.seqcount.sequence) == sequence)
+    def revalidate(self, state):
+        """G2/G5: recheck the observed lifetime, edge, inode and attachment."""
+        dentry, sb, parent, anchor, seq, inode = state
+        require(value(dentry.d_lockref.count) != LOCKREF_DEAD, "dead")
+        require(value(dentry.d_parent) == parent and value(dentry.d_sb) == value(sb)
+                and value(dentry.d_inode) == inode)
+        require(self.attached(dentry, sb, anchor), "detached")
+        require(value(dentry.d_seq.seqcount.sequence) == seq)
 
-    def walk_dentry_tree(self, root, sb, roots, report, sizes):
-        # Frames retain the child iterator and aggregate for the current ancestry.
-        # Each directory's row represents descendants, excluding the directory itself.
+    def walk_dentry_tree(self, root, sb, anchor, roots, report, sizes):
+        """G1–G4: observe every entry, validate ancestry at unwind, and merge
+        only accepted subtrees. Record rejected observations, abandoned
+        lists, discarded subtrees and traversal limits as gaps.
+
+        R1: this is not a point-in-time census. R2: cross-iterator renames
+        can double-count or miss a dentry. R4: ABA through object reuse or
+        seqcount wrap can go undetected. See observe() for R3 and R5–R7.
+        """
         stack = []
         siblings = iter((root,))
         parent = value(root)
         inherited_root = None
         subtotal = DentrySubtree()
+        root_disconnected = None
         while True:
             dentry = next(siblings, None)
             if dentry is None:
                 if not stack:
-                    return subtotal
-                (dentry, inode, serial, seqcount, own, root_id, siblings, parent,
+                    return root_disconnected, subtotal
+                (state, serial, own, root_id, siblings, parent,
                  inherited_root, outer) = stack.pop()
                 descendants, subtotal = subtotal, outer
                 try:
-                    self.validate_directory(dentry, sb, parent, inode, seqcount)
+                    self.revalidate(state)
                 except (FaultError, Changed) as exc:
-                    self.gap("dentry_unwind", "fault" if isinstance(exc, FaultError) else "changed")
+                    self.gap("dentry_unwind", failure(exc))
                     descendants.add(root_id, own)
                     for key, count in descendants.counts.items():
                         if count:
@@ -747,7 +785,7 @@ class Census:
                     row = dict(descendants.counts,
                                superblock=report["superblock"], attributed_bytes=byte_count)
                     keep_ranked(descendants.best, self.top_dirs,
-                                (byte_count, serial, dentry, inode, sb, parent, seqcount, roots, row))
+                                (byte_count, serial, state, roots, row))
                 descendants.add(root_id, own)
                 subtotal.merge(descendants, self.top_dirs)
                 continue
@@ -757,17 +795,18 @@ class Census:
                 print(f"{sequence:,} dentries inspected", file=sys.stderr, flush=True)
                 self.dentry_progress = now
             try:
-                own, root_id, directory, inode = self.dentry_counts(
-                    dentry, sb, parent, report["fs"] == "btrfs", inherited_root)
-                if directory:
-                    seqcount = value(dentry.d_seq.seqcount.sequence)
+                state, own, root_id, directory, disconnected = self.observe(
+                    dentry, sb, parent, anchor, report["fs"] == "btrfs", inherited_root)
             except (FaultError, Changed) as exc:
-                self.gap("dentry", "fault" if isinstance(exc, FaultError) else "changed")
+                self.gap("dentry", failure(exc))
                 # The remaining sibling links may refer to a different parent.
                 siblings = iter(())
                 continue
+            if anchor is not None:
+                root_disconnected = disconnected
+                anchor = None
             if directory and len(stack) < PATH_DEPTH:
-                stack.append((dentry, inode, sequence, seqcount, own, root_id, siblings, parent,
+                stack.append((state, sequence, own, root_id, siblings, parent,
                               inherited_root, subtotal))
                 siblings = self.dentry_children(dentry)
                 parent, inherited_root, subtotal = value(dentry), root_id, DentrySubtree()
@@ -785,45 +824,48 @@ class Census:
         cache = report["inode_slab"]["cache"]
         inode_size = self.slab_before[cache]["objsize"] if cache else None
         sizes = (self.slab_before["dentry"]["objsize"] or 0, inode_size or 0)
-        key = value(sb)
         accepted = DentrySubtree()
         try:
             root = sb.s_root.read_()
             if value(root) and self.dentry_remaining:
                 self.dentry_remaining -= 1
-                bucket = ("disconnected" if value(root.d_flags) & DCACHE_DISCONNECTED
-                          else "connected")
-                tree = self.walk_dentry_tree(root, key, roots, report, sizes)
-                result[bucket].update(tree.counts)
-                accepted.merge(tree, self.top_dirs)
+                disconnected, tree = self.walk_dentry_tree(root, sb, "primary", roots, report, sizes)
+                if disconnected is not None:
+                    bucket = "disconnected" if disconnected else "connected"
+                    result[bucket].update(tree.counts)
+                    accepted.merge(tree, self.top_dirs)
             member = "d_hash" if self.roots_bl else "d_sib"
             for alternate in self.hlist(sb.s_roots, member, "dentry_roots", bitlock=self.roots_bl):
-                require(value(root) != value(alternate))
-                tree = self.walk_dentry_tree(alternate, key, roots, report, sizes)
+                if value(root) == value(alternate):
+                    continue
+                _, tree = self.walk_dentry_tree(alternate, sb, "alternate", roots, report, sizes)
+                if not dentry_objects(tree.counts):
+                    break
                 result["disconnected"].update(tree.counts)
                 accepted.merge(tree, self.top_dirs)
         except (FaultError, Changed) as exc:
-            self.gap("dentry_roots", "fault" if isinstance(exc, FaultError) else "changed")
+            self.gap("dentry_roots", failure(exc))
         result["btrfs_roots"] = accepted.btrfs_roots
         for item in accepted.best:
             keep_ranked(self.dir_best, self.top_dirs, item)
         self.dentry_seconds += time.monotonic() - started
 
     def dentry_report(self):
+        """G5: resolve paths between two revalidations of the observed state."""
         started = time.monotonic()
         top = []
         for item in sorted(self.dir_best, reverse=True):
-            _, _, dentry, inode, sb, parent, seqcount, roots, row = item
+            _, _, state, roots, row = item
             try:
-                self.validate_directory(dentry, sb, parent, inode, seqcount)
+                self.revalidate(state)
                 if roots:
-                    path = self.dentry_path(dentry, sb, roots)
-                    self.validate_directory(dentry, sb, parent, inode, seqcount)
+                    path = self.dentry_path(state.dentry, value(state.sb), roots)
                     status = "resolved" if path is not None else "no_connected_path"
                 else:
                     path, status = None, "no_mount_in_namespace"
+                self.revalidate(state)
             except (FaultError, Changed) as exc:
-                status, path = ("fault" if isinstance(exc, FaultError) else "changed"), None
+                status, path = failure(exc), None
                 self.gap("directory_path", status)
             top.append(dict(row, path=path, path_status=status))
         counts = Counter(dict.fromkeys(DENTRY_COUNTS, 0))
