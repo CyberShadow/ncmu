@@ -46,6 +46,16 @@ sibling count cannot be reconstructed.
 `processes_program_fair` and `processes_ppid_fair`. RAM adds
 `processes_{program,ppid}_{represented,exclusive}`.
 
+Process rows are named `<program> (<pid>)`. The program grouping key is
+the same program name. The builder reads the first NUL-separated field
+of the captured cmdline and takes its basename. For a title of the form
+`program: details`, it uses the prefix before the first `: ` if that
+prefix contains no slash, so per-session sshd titles group under
+`sshd`. A relative path with `: ` in its first component has the
+same form as a title and is interpreted as one. Login shell names
+retain their leading dash. A missing cmdline or empty basename falls
+back to the captured comm, as for kernel threads.
+
 - `name` is the row label. Select a row by its path of names from the root.
 - A census filesystem row is an immediate child of the merged
   `Cached files` branch in `ram/type` and `ram/files`. It includes

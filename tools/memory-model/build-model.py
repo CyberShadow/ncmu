@@ -370,9 +370,26 @@ def file_path(identity, name, mounts):
     return (mount, *[part for part in name.split("/") if part])
 
 
+def load_processes(directory):
+    processes = {}
+    for row in records(directory / "processes.jsonl.gz"):
+        pid = row["pid"]
+        comm = row.get("comm", str(pid)).strip()
+        argv0 = row.get("cmdline", "").partition("\0")[0]
+        prefix = argv0.partition(": ")[0]
+        if "/" not in prefix:
+            argv0 = prefix
+        program = os.path.basename(argv0) or comm
+        processes[pid] = dict(comm=comm, program=program, ppid=row.get("ppid", 0),
+                              uid=row.get("uid"),
+                              unit=row.get("cgroup", "::").strip().split("::", 1)[-1],
+                              rollup=row.get("smaps_rollup", ""))
+    return processes
+
+
 def process_paths(processes):
     programs = Counter(p["program"] for p in processes.values())
-    names = {pid: f'{p["comm"]} ({pid})' for pid, p in processes.items()}
+    names = {pid: f'{p["program"]} ({pid})' for pid, p in processes.items()}
 
     def parents(pid):
         seen = set()
@@ -461,14 +478,7 @@ def build(directory, threshold, captured_at):
     group_names = [r["path"] for r in groups] + [MISSING_CGROUP.name]
     unit_by_path = {r["path"]: i for i, r in enumerate(groups)}
     inodes = np.array([r["inode"] for r in groups], dtype=np.uint64)
-    processes = {}
-    for row in records(directory / "processes.jsonl.gz"):
-        pid = row["pid"]
-        comm = row.get("comm", str(pid)).strip()
-        processes[pid] = dict(comm=comm, program=os.path.basename(row.get("exe", comm)),
-                              ppid=row.get("ppid", 0), uid=row.get("uid"),
-                              unit=row.get("cgroup", "::").strip().split("::", 1)[-1],
-                              rollup=row.get("smaps_rollup", ""))
+    processes = load_processes(directory)
     paths = process_paths(processes)
     files, file_paths, repeats = load_files(directory, mounts, mount_paths)
     errors = Counter(r.get("operation", next(iter(r))) for r in

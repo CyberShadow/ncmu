@@ -2,8 +2,11 @@
 """Exercise the offline model pipeline with synthetic rows and census data."""
 
 from copy import deepcopy
+import gzip
+import json
 from pathlib import Path
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 
 TOOLS = Path(__file__).resolve().parent
@@ -54,6 +57,42 @@ def census(paths=()):
 
 
 class ModelTests(unittest.TestCase):
+    def test_load_processes_uses_argv0_or_comm(self):
+        cases = (
+            ("path", {"cmdline": "/usr/local/bin/claude\0--resume\0"}, "claude"),
+            ("empty", {"cmdline": ""}, "kworker"),
+            ("missing", {}, "kworker"),
+            ("empty argv0", {"cmdline": "\0/usr/bin/ignored\0"}, "kworker"),
+            ("empty basename", {"cmdline": "/usr/local/bin/\0"}, "kworker"),
+            ("login shell", {"cmdline": "-bash\0"}, "-bash"),
+            ("sshd title", {"cmdline": "sshd: user@pts/0\0"}, "sshd"),
+            ("colon in directory", {"cmdline": "/opt/releases: old/bin/claude\0"}, "claude"),
+            ("colon in absolute filename", {"cmdline": "/usr/bin/task: runner\0"}, "task: runner"),
+            ("colon in relative filename", {"cmdline": "./task: runner\0"}, "task: runner"),
+            ("ambiguous relative path", {"cmdline": "team: blue/bin/worker\0"}, "team"),
+        )
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            with gzip.open(directory / "processes.jsonl.gz", "wt", encoding="utf-8") as capture:
+                for pid, (_, fields, _) in enumerate(cases, 1):
+                    row = dict(pid=pid, comm=" kworker\n", exe="/opt/versioned/2.1.352", **fields)
+                    capture.write(json.dumps(row) + "\n")
+            processes = BUILDER["load_processes"](directory)
+
+        for pid, (case, _, program) in enumerate(cases, 1):
+            with self.subTest(case=case):
+                self.assertEqual(processes[pid]["program"], program)
+
+    def test_process_paths_use_program_for_groups_and_labels(self):
+        processes = {
+            10: {"program": "-bash", "comm": "bash", "ppid": 0},
+            20: {"program": "claude", "comm": "2.1.352", "ppid": 10},
+            21: {"program": "claude", "comm": "2.1.353", "ppid": 10},
+        }
+        paths = BUILDER["process_paths"](processes)
+        self.assertEqual(paths[20], (("claude ×2", "claude (20)"),
+                                     ("-bash (10)", "claude (20)")))
+
     def test_generated_decision_before_pruning(self):
         root = Node(Generated("ram", "normal"))
         prefix = ("a", "b", "parent")
