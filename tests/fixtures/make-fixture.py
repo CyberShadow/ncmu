@@ -1,103 +1,55 @@
 #!/usr/bin/env python3
-"""Regenerate model.json using only fixed, invented data."""
-
-from collections import Counter
-import json
+"""Regenerate the deterministic schema-v3 fixture."""
 from pathlib import Path
+import runpy
+import sys
 
+TOOLS = Path(__file__).resolve().parents[2] / "tools" / "memory-model"
+sys.path.insert(0, str(TOOLS))
+from model_schema import Captured, captured, check_model, dump_model, generated
 
-RAM = (
-    "Btrfs metadata", "Cached files", "Compressed swap (zswap)", "Free",
-    "In-memory files (tmpfs, shm)", "Kernel", "Process memory (anonymous)",
-    "Reserved at boot", "Unexplained", "Unresolved cache",
-)
-SWAP = ("Compressed in RAM (logical)", "Observed swap entries", "On swap device", "Swap")
-DIRTY = ("Cached files",)
+builder = runpy.run_path(str(TOOLS / "build-model.py"))
+DIMS = builder["DIMS"]
+RAM, NONE, NA, UNKNOWN = (builder[name] for name in ("RAM", "NONE", "NA", "UNKNOWN"))
 
+processes = {
+    10: dict(program="shell", comm="shell", ppid=1, uid=1000, unit="/user.slice",
+             rss_bytes=3800, swap_ref_bytes=300),
+    11: dict(program="editor", comm="editor", ppid=10, uid=1000, unit="/user.slice",
+             rss_bytes=1600, swap_ref_bytes=0),
+}
+measured = {
+    (generated("Process memory (anonymous)", "heap"), RAM, captured("user.slice"), captured("10"), NONE, NA): (2400, 3400),
+    (generated("Process memory (anonymous)", "stack"), RAM, captured("user.slice", "editor.scope"),
+     captured("11"), NONE, NA): (1500, 600),
+    (generated("Free", "Buddy allocator"), RAM, NA, NONE, NONE, NA): (1400, 1400),
+    ((*generated("Kernel", "Object caches (slab)"), Captured("dentry")), RAM, NA, NONE, UNKNOWN, NA): (800, 800),
+    (generated("Logical swap"), generated("Swap", "On swap device"), captured("user.slice"), captured("10"), UNKNOWN, NA): (300, 300),
+}
+for i in range(300):
+    name = f"document-{i:03}"
+    measured[(generated("Cached files", "File data"), RAM, captured("user.slice"), captured("11"),
+              captured("/", "documents", name), generated("clean"))] = (40, 40)
+measured[(generated("Cached files", "File data"), RAM, captured("user.slice"), captured("11"),
+          captured("/", *(f"level-{i:02}" for i in range(23)), "bad\udcff"), generated("dirty"))] = (50, 50)
+measured[(generated("Cached files", "File data"), RAM, captured("user.slice"), captured("11"),
+          captured("/", "small", "tiny"), generated("dirty"))] = (2, 2)
 
-def leaf(name, kind, size, **fields):
-    return {"name": name, "bytes": size, "types": {kind: size}, **fields}
-
-
-def branch(name, children, **fields):
-    types = Counter()
-    for child in children:
-        types.update(child["types"])
-    return {"name": name, "bytes": sum(types.values()), "types": dict(types),
-            "children": children, **fields}
-
-
-def process_tree(root, kinds, grouping, accounting):
-    sizes = {"fair": (9, 4), "represented": (10, 5), "exclusive": (7, 3)}
-    larger, smaller = sizes[accounting]
-    names = ("fixture-alpha", "fixture-beta") if grouping == "program" else (
-        "fixture-alpha (101)", "fixture-beta (102)",
-    )
-    return branch(root, [
-        leaf(names[1], kinds[0], smaller, rss_bytes=28),
-        leaf(names[0], kinds[0], larger, rss_bytes=17),
-        leaf("fixture-zero-rss", kinds[0], 1),
-        leaf("<unattributed>", kinds[0], 23 - larger - smaller, role="remainder"),
-        leaf("<not used by any process>", kinds[-1], 6, role="outside"),
-    ], rss_bytes=45)
-
-
-def make_model():
-    trees = {}
-    for perspective, root, kinds in (
-        ("ram", "RAM", RAM), ("swap", "Swap", SWAP), ("dirty", "Dirty", DIRTY),
-    ):
-        axes = {
-            "type": branch(root, [leaf(kind, kind, 12) for kind in kinds]),
-            "units": branch(root, [
-                leaf("fixture.service", kinds[0], 12),
-                leaf("fixture-main.service", kinds[0], 24),
-            ]),
-            "files": branch(root, [leaf("fixture.txt", kinds[-1], 3)]),
-        }
-        for grouping in ("program", "ppid"):
-            for accounting in (("fair", "represented", "exclusive")
-                               if perspective == "ram" else ("fair",)):
-                axes[f"processes_{grouping}_{accounting}"] = process_tree(
-                    root, kinds, grouping, accounting)
-        trees[perspective] = axes
-
-    cached = "Cached files"
-    type_rows = trees["ram"]["type"]["children"]
-    file_data = branch("File data", [
-        leaf(f"fixture extent {index:03}", cached, 4)
-        for index in range(100)
-    ])
-    type_rows[1] = branch(cached, [branch("fixture filesystem", [
-        leaf("Btrfs metadata", "Btrfs metadata", 1600), file_data,
-    ])])
-    type_rows[3] = leaf("Free", "Free", 4096)
-    trees["ram"]["type"] = branch("RAM", type_rows)
-    chain = leaf("終点\x01", cached, 4)
-    for depth in reversed(range(24)):
-        chain = branch(f"level-{depth:02}", [chain])
-    trees["ram"]["files"] = branch("RAM", [
-        branch("many files", [
-            leaf(f"file-{index:03}", cached, 1 + index % 2)
-            for index in reversed(range(300))
-        ]),
-        branch("unresolved paths", [leaf("unknown inode", "Unresolved cache", 5)],
-               role="remainder"),
-        leaf("<7 more under RAM>", cached, 7, role="pruned", count=7),
-        leaf("<not file memory>", "Free", 8, role="outside"),
-        leaf("metadata", "Btrfs metadata", 6),
-        chain,
-    ])
-    return {
-        "schema_version": 2,
-        "captured_at": "2000-01-01T00:00:00Z",
-        "provenance": ["Synthetic fixture"],
-        "trees": trees,
-    }
-
-
-if __name__ == "__main__":
-    Path(__file__).with_name("model.json").write_text(
-        json.dumps(make_model(), ensure_ascii=False, indent=1) + "\n",
-        encoding="utf-8",
-    )
+cache = [
+    (("location", "unit", "process", "state"), {
+        (RAM, captured("user.slice"), NONE, generated("clean")): (2000, 2100),
+        (RAM, captured("system.slice"), NONE, generated("dirty")): (1500, 1500),
+    }),
+    (("type", "file"), {
+        (generated("Cached files", "File data"), captured("/", "archive")): (2100, 2200),
+        (generated("Cached files", "File data"), captured("/mnt", "logs")): (1400, 1400),
+    }),
+]
+dimensions, blocks = builder["encode_blocks"](
+    [("Measured", [(DIMS, measured)]), ("Unmapped disk cache", cache)], processes, 4)
+model = dict(schema_version=3, captured_at="2026-01-02T03:04:05Z", provenance=["invented fixture"],
+             dimensions=dimensions, blocks=blocks, processes={str(pid): data for pid, data in processes.items()}, diagnostics={})
+check_model(model)
+with Path(__file__).with_name("model.json").open("w", encoding="utf-8") as output:
+    dump_model(model, output)
+    output.write("\n")
