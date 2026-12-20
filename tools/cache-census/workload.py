@@ -34,18 +34,21 @@ fixture_dirs = 8
 fixture_files = 32
 fixture_misses = 13
 fixture_descendants = fixture_dirs * (1 + fixture_files)
+raw_path = os.fsdecode(b"/ext4/raw-\xff")
+raw_fixture_files = 256
+cursor_path = "/ramfs/dir-cache"
 fixtures = {"/ext4/dir-cache": "ext4_inode_cache",
             "/btrfs/dir-cache": "btrfs_inode",
             "/subvol/dir-cache": "btrfs_inode"}
 
 
-def populate_directory(path):
+def populate_directory(path, files=fixture_files):
     os.mkdir(path)
     for index in range(fixture_dirs):
         child = f"{path}/dir-{index}"
         os.mkdir(child)
         os.stat(child)
-        for file in range(fixture_files):
+        for file in range(files):
             name = f"{child}/file-{file}"
             open(name, "xb").close()
             os.stat(name)
@@ -92,18 +95,19 @@ def sample(name, *options):
 def check_dentries(report):
     dentries = report["dentries"]
     counts = dentries["counts"]
-    assert 0 < counts["positive"] + counts["negative"] <= dentries["inspected"] <= dentries["budget"], dentries
+    objects = counts["positive"] + counts["negative"] + counts["cursors"]
+    assert 0 < objects <= dentries["inspected"] <= dentries["budget"], dentries
     assert dentries["seconds"] > 0 and dentries["dentries_per_second"] > 0, dentries
 
     for sb in report["superblocks"]:
         row = sb["dentries"]
-        for key in ("positive", "negative", "inodes"):
+        for key in ("positive", "negative", "inodes", "cursors"):
             assert row["disconnected"][key] >= 0, row
             assert row["total"][key] == row["connected"][key] + row["disconnected"][key], row
         assert row["lru_items"] is None or row["lru_items"] >= 0, row
-    for key in ("positive", "negative", "inodes"):
+    for key in ("positive", "negative", "inodes", "cursors"):
         assert counts[key] == sum(sb["dentries"]["total"][key] for sb in report["superblocks"]), counts
-    return counts["positive"] + counts["negative"]
+    return objects
 
 
 def check_directories(report, supers, sizes):
@@ -113,10 +117,26 @@ def check_directories(report, supers, sizes):
         assert supers[row["superblock"]]["inode_slab"]["cache"] == cache, row
         assert row["positive"] == row["inodes"] == fixture_descendants, row
         assert row["negative"] == fixture_misses, row
+        assert row["cursors"] == 0, row
         assert row["attributed_bytes"] == (
             (fixture_descendants + fixture_misses) * sizes["dentry"]
             + fixture_descendants * sizes[cache]
         ), row
+    [row] = [row for row in report["dentries"]["top_dirs"] if row["path"] == raw_path]
+    descendants = fixture_dirs * (1 + raw_fixture_files)
+    assert row["positive"] == row["inodes"] == descendants, row
+    assert row["negative"] == fixture_misses and row["cursors"] == 0, row
+    assert row["attributed_bytes"] == (
+        (descendants + fixture_misses) * sizes["dentry"]
+        + descendants * sizes["ext4_inode_cache"]
+    ), row
+    [row] = [row for row in report["dentries"]["top_dirs"] if row["path"] == cursor_path]
+    assert row["positive"] == row["inodes"] == fixture_descendants, row
+    assert row["negative"] == 0 and row["cursors"] == 1, row
+    assert row["attributed_bytes"] == (
+        (fixture_descendants + 1) * sizes["dentry"]
+        + fixture_descendants * sizes["inode_cache"]
+    ), row
 
 
 if os.environ.get("CHURN"):
@@ -149,6 +169,14 @@ for index in range(4096):
         stream.write(b"inlined")
 for path in fixtures:
     populate_directory(path)
+populate_directory(raw_path, raw_fixture_files)
+populate_directory(cursor_path)
+# A short getdents64 leaves the ramfs cursor linked before the next entry.
+# Ramfs drops the negative dentries from the fixture's unsuccessful lookups.
+cursor_fd = os.open(cursor_path, os.O_RDONLY | os.O_DIRECTORY)
+cursor_buffer = ctypes.create_string_buffer(96)
+assert libc.getdents64(cursor_fd, cursor_buffer, ctypes.c_size_t(len(cursor_buffer))) > 0
+assert 2 < os.lseek(cursor_fd, 0, os.SEEK_CUR) < fixture_dirs + 2
 os.sync()
 
 # The VM mounts /dev/shm with huge=never so each write installs base pages.
@@ -324,6 +352,7 @@ if "btrfs_extent_buffer" in slab_names:
 
 # Check the printed bytes and fractions against the JSON for every slab row.
 summary_lines = summary.splitlines()
+assert any(line.startswith(r"Directory /ext4/raw-\udcff:") for line in summary_lines), summary
 summary_rows = {}
 for line in summary_lines:
     fields = line.split()
@@ -367,6 +396,7 @@ with subprocess.Popen([python, "-IB", __file__, *sys.argv[1:]],
         assert 0 < churn_xa["nodes"] <= churn_xa["nodes_inspected"], churn_xa
     finally:
         worker.terminate()
+os.close(cursor_fd)
 
 with open("/tmp/metrics.json", "x") as stream:
     keys = ("kernel", "coverage", "scan_seconds", "inodes_visited",

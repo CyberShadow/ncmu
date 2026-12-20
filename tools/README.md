@@ -59,7 +59,8 @@ ranked by node count.
 The census always counts validated superblock inodes, including empty
 mappings, and groups Btrfs inodes by root ID. The top-level `slabs` section
 includes the start and end slabinfo snapshots and attribution against each
-sample. Filesystems without a custom inode allocator use `inode_cache`.
+sample. Each measured Btrfs root records its inode count and attributed
+inode bytes. Filesystems without a custom inode allocator use `inode_cache`.
 Unrecognized custom allocators are listed by filesystem and inode count.
 A missing or merged cache has null slabinfo counts and coverage.
 
@@ -68,11 +69,14 @@ and report alternate roots separately. `--dentry-budget` bounds inspected
 dentries across all superblocks. The report includes the per-superblock
 LRU count across NUMA nodes and memory cgroups as a cross-check. The LRU
 only tracks reclaimable dentries, so its population differs from the tree.
+Directory iteration cursors count toward slab coverage in their own category.
 Positive Btrfs dentries use their inode's root ID, and negative dentries
 inherit the parent directory's root ID.
 
 `--top-dirs` bounds the number of paths resolved for the directory
 leaderboard. Each row counts descendants, excluding the directory itself.
+Rows without a mount in the census namespace retain their superblock
+identity and report why the path is unavailable.
 All observed aliases count as dentries. An inode contributes to the
 subtree of the first alias on its kernel alias list, provided the walk
 reaches that alias. Directory sizes use available object sizes from the
@@ -80,10 +84,12 @@ start snapshot and can omit bytes when a cache size is unavailable.
 Nested directory rows overlap.
 
 The VMs check exact directory subtree counts, including cached misses,
-on ext4, Btrfs and a separately mounted Btrfs subvolume.
+on ext4, Btrfs and a separately mounted Btrfs subvolume. They also check
+the cursor in a partially read ramfs directory and the summary's escaped
+display of an ext4 directory name containing a non-UTF-8 byte.
 
 The VMs check exact node geometry with dense and sparse files on
 `huge=never` tmpfs. For shadows, the fixture faults a private mapping of a
-synced ext4 file, reclaims the pages with `MADV_PAGEOUT`, and checks that
-the mapping retains value entries and nodes after its resident pages reach
-zero. Node and value counts depend on folio size.
+synced ext4 file, reclaims the pages with `MADV_PAGEOUT`, and verifies
+zero residency with `mincore` before checking that the mapping retains
+value entries and nodes. Node and value counts depend on folio size.

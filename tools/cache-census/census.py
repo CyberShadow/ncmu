@@ -54,6 +54,7 @@ SLAB_CACHES = set(INODE_CACHES.values()) | {
     "inode_cache", "dentry", "radix_tree_node", "btrfs_extent_buffer",
 }
 DCACHE_DISCONNECTED = 1 << 5
+DENTRY_COUNTS = ("positive", "negative", "inodes", "cursors")
 PATH_DEPTH = 4096
 XA_ZERO_ENTRY = (257 << 2) | 2
 
@@ -110,6 +111,14 @@ def slab_coverage(snapshots, attributed):
                              fraction=count / active if active else None))
         coverage[name] = dict(attributed_objs=count, start=rows[0], end=rows[1])
     return coverage
+
+
+def dentry_objects(counts):
+    return counts["positive"] + counts["negative"] + counts["cursors"]
+
+
+def display(text):
+    return ascii(text)[1:-1]
 
 
 def xa_is_node(entry):
@@ -176,6 +185,22 @@ class Census:
         self.d_alias_member = "d_alias" if dentry.has_member("d_alias") else "d_u.d_alias"
         if dentry_budget is not None:
             self.child_list = "d_children" if dentry.has_member("d_children") else "d_subdirs"
+            try:
+                flags = self.prog.type("enum dentry_flags")
+            except LookupError:
+                # The 6.12 flags were macros. The later enum can be omitted
+                # from BTF because no field has that type. Use the source-
+                # verified layouts when the kernel is from a tested family.
+                release = os.uname().release.split(".", 2)[:2]
+                if release == ["6", "12"]:
+                    self.dentry_cursor = 1 << 29
+                elif release in (["6", "18"], ["7", "3"]):
+                    self.dentry_cursor = 1 << 25  # Repacked by 9748cb2dc393.
+                else:
+                    raise RuntimeError("Cannot determine DCACHE_DENTRY_CURSOR from kernel BTF")
+            else:
+                self.dentry_cursor = next(entry.value for entry in flags.enumerators
+                                          if entry.name == "DCACHE_DENTRY_CURSOR")
             super_type = self.prog.type("struct super_block")
             self.roots_bl = super_type.member("s_roots").type.tag == "hlist_bl_head"
             lru_node = self.prog.type("struct list_lru_node")
@@ -608,6 +633,7 @@ class Census:
     def dentry_counts(self, dentry, sb, parent, btrfs, inherited_root):
         require(value(dentry.d_sb) == sb and value(dentry.d_parent) == parent)
         inode = dentry.d_inode.read_()
+        cursor = bool(value(dentry.d_flags) & self.dentry_cursor)
         root = inherited_root
         directory = first_alias = False
         if value(inode):
@@ -619,9 +645,12 @@ class Census:
                 root = self.btrfs_root_id(inode)
             require(value(inode.i_sb) == sb)
         require(value(dentry.d_inode) == value(inode) and value(dentry.d_parent) == parent
-                and value(dentry.d_sb) == sb)
+                and value(dentry.d_sb) == sb
+                and bool(value(dentry.d_flags) & self.dentry_cursor) == cursor)
         positive = int(bool(value(inode)))
-        return (positive, 1 - positive, int(first_alias)), root, directory, value(inode)
+        require(not (positive and cursor))
+        counts = (positive, int(not positive and not cursor), int(first_alias), int(cursor))
+        return counts, root, directory, value(inode)
 
     def validate_directory(self, dentry, sb, parent, inode, sequence):
         require(value(dentry.d_parent) == parent and value(dentry.d_sb) == sb)
@@ -637,7 +666,7 @@ class Census:
         siblings = iter((root,))
         parent = value(root)
         inherited_root = None
-        subtotal = [0, 0, 0]
+        subtotal = [0] * len(DENTRY_COUNTS)
         while True:
             dentry = next(siblings, None)
             if dentry is None:
@@ -652,19 +681,19 @@ class Census:
                     self.gap("dentry_unwind", "fault" if isinstance(exc, FaultError) else "changed")
                     siblings = iter(())
                     continue
-                positive, negative, inodes = descendants
-                byte_count = (positive + negative) * sizes[0] + inodes * sizes[1]
+                positive, negative, inodes, cursors = descendants
+                byte_count = (positive + negative + cursors) * sizes[0] + inodes * sizes[1]
                 rank = (byte_count, serial)
                 if byte_count and (
                     len(self.dir_best) < self.top_dirs or rank > self.dir_best[0][:2]
                 ):
-                    row = dict(superblock=report["superblock"], positive=positive,
-                               negative=negative, inodes=inodes, attributed_bytes=byte_count)
+                    row = dict(zip(DENTRY_COUNTS, descendants, strict=True),
+                               superblock=report["superblock"], attributed_bytes=byte_count)
                     heapq.heappush(self.dir_best, (*rank, dentry, inode, sb, parent,
                                                   seqcount, roots, row))
                     if len(self.dir_best) > self.top_dirs:
                         heapq.heappop(self.dir_best)
-                for index in range(3):
+                for index in range(len(DENTRY_COUNTS)):
                     subtotal[index] += descendants[index] + own[index]
                 continue
             sequence = self.dentry_budget - self.dentry_remaining
@@ -684,7 +713,7 @@ class Census:
                 continue
             root_counts = (report["dentries"]["btrfs_roots"].setdefault(root_id, Counter())
                            if root_id is not None else None)
-            for index, key in enumerate(("positive", "negative", "inodes")):
+            for index, key in enumerate(DENTRY_COUNTS):
                 counts[key] += own[index]
                 if root_counts is not None:
                     root_counts[key] += own[index]
@@ -692,17 +721,17 @@ class Census:
                 stack.append((dentry, inode, sequence, seqcount, own, siblings, parent,
                               inherited_root, subtotal))
                 siblings = self.dentry_children(dentry)
-                parent, inherited_root, subtotal = value(dentry), root_id, [0, 0, 0]
+                parent, inherited_root, subtotal = value(dentry), root_id, [0] * len(DENTRY_COUNTS)
             else:
                 if directory:
                     self.gap("dentry_depth", "limit")
-                for index in range(3):
+                for index in range(len(DENTRY_COUNTS)):
                     subtotal[index] += own[index]
 
     def visit_dentries(self, sb, roots, report):
         started = time.monotonic()
-        result = dict(connected=Counter(positive=0, negative=0, inodes=0),
-                      disconnected=Counter(positive=0, negative=0, inodes=0),
+        result = dict(connected=Counter(dict.fromkeys(DENTRY_COUNTS, 0)),
+                      disconnected=Counter(dict.fromkeys(DENTRY_COUNTS, 0)),
                       btrfs_roots={}, lru_items=self.dentry_lru(sb))
         report["dentries"] = result
         cache = report["inode_slab"]["cache"]
@@ -741,7 +770,7 @@ class Census:
                 self.gap("directory_path", "fault" if isinstance(exc, FaultError) else "changed")
                 continue
             top.append(dict(row, path=path, path_status=status))
-        counts = Counter(positive=0, negative=0, inodes=0)
+        counts = Counter(dict.fromkeys(DENTRY_COUNTS, 0))
         for sb in self.supers:
             for key in ("connected", "disconnected"):
                 counts.update(sb["dentries"][key])
@@ -775,11 +804,10 @@ class Census:
             if dentries is not None:
                 row = sb["dentries"]
                 row["total"] = {key: row["connected"][key] + row["disconnected"][key]
-                                for key in ("positive", "negative", "inodes")}
+                                for key in DENTRY_COUNTS}
         attributed["radix_tree_node"] = xarray["nodes"] if xarray is not None else None
         attributed["btrfs_extent_buffer"] = xarray["extent_buffers"] if xarray is not None else None
-        attributed["dentry"] = (dentries["counts"]["positive"] + dentries["counts"]["negative"]
-                                if dentries is not None else None)
+        attributed["dentry"] = dentry_objects(dentries["counts"]) if dentries is not None else None
         snapshots = [self.slab_before, after]
         return dict(slabinfo=snapshots, coverage=slab_coverage(snapshots, attributed),
                     unmapped_inode_fs=unmapped)
@@ -892,7 +920,7 @@ def print_slabs(report):
           f"{'End bytes':>14} {'End %':>10}")
     for name, row in slabs["coverage"].items():
         count = row["attributed_objs"]
-        fields = [f"{name:26}", f"{count:12,}" if count is not None else f"{'disabled':>12}"]
+        fields = [f"{display(name):26}", f"{count:12,}" if count is not None else f"{'disabled':>12}"]
         for when in ("start", "end"):
             sample = row[when]
             if sample is None:
@@ -903,7 +931,7 @@ def print_slabs(report):
                                f"{fraction:10.2%}" if fraction is not None else f"{'-':>10}"))
         print(" ".join(fields))
     if slabs["unmapped_inode_fs"]:
-        print(f"Unmapped inode filesystems {dict(slabs['unmapped_inode_fs'])}")
+        print(f"Unmapped inode filesystems {dict(slabs['unmapped_inode_fs'])!a}")
 
     dentry_size = slabs["slabinfo"][0]["dentry"]["objsize"] or 0
     supers = []
@@ -913,24 +941,26 @@ def print_slabs(report):
         inode = sb["inode_slab"]
         dentry = sb.get("dentries")
         total = dentry["total"] if dentry is not None else Counter()
-        dentry_bytes = (total["positive"] + total["negative"]) * dentry_size
+        dentry_bytes = dentry_objects(total) * dentry_size
         supers.append((dentry_bytes + (inode["attributed_bytes"] or 0), ident, sb["fs"], sb["id"]))
         dentry_roots = dentry["btrfs_roots"] if dentry is not None else {}
         for root in inode["btrfs_roots"].keys() | dentry_roots.keys():
             counts = dentry_roots.get(root, Counter())
-            size = (counts["positive"] + counts["negative"]) * dentry_size
+            size = dentry_objects(counts) * dentry_size
             size += inode["btrfs_roots"].get(root, {}).get("attributed_bytes") or 0
             roots.append((size, ident, root))
     for size, ident, fs, name in heapq.nlargest(10, supers):
-        print(f"VFS superblock {ident} {fs} {name!r}: {size:,} attributed bytes")
+        print(f"VFS superblock {ident} {display(fs)} {name!a}: {size:,} attributed bytes")
     for size, ident, root in heapq.nlargest(10, roots):
         print(f"VFS superblock {ident} Btrfs root {root}: {size:,} attributed bytes")
     if "dentries" in report:
         dentries = report["dentries"]
         for row in dentries["top_dirs"][:10]:
-            print(f"Directory {row['path'] or row['path_status']}: {row['attributed_bytes']:,} bytes, "
+            label = (display(row["path"]) if row["path"] is not None
+                     else f"superblock {row['superblock']} ({row['path_status']})")
+            print(f"Directory {label}: {row['attributed_bytes']:,} bytes, "
                   f"{row['positive']:,} positive and {row['negative']:,} negative dentries, "
-                  f"{row['inodes']:,} inodes")
+                  f"{row['cursors']:,} cursors, {row['inodes']:,} inodes")
         print(f"Examined {dentries['inspected']:,} dentries in {dentries['seconds']:.3f}s "
               f"({dentries['dentries_per_second']:,.0f} dentries/s)", file=sys.stderr)
 
@@ -940,7 +970,7 @@ def print_xarray(report):
     ranked = sorted(report["superblocks"], key=lambda sb: sb["xarray"]["nodes"], reverse=True)
     for sb in ranked[:10]:
         if sb["xarray"]["nodes"]:
-            print(f"XArray {sb['fs']} {sb['id']!r}: {sb['xarray']['nodes']:,} mapping nodes")
+            print(f"XArray {display(sb['fs'])} {sb['id']!a}: {sb['xarray']['nodes']:,} mapping nodes")
     roots = ((nodes, sb["superblock"], root)
              for sb in report["superblocks"]
              for root, nodes in sb["xarray"]["btrfs_roots"].items())
@@ -948,11 +978,11 @@ def print_xarray(report):
         print(f"XArray superblock {sb} Btrfs root {root}: {nodes:,} nodes")
     for sb in ranked:
         for label, tree in sb["xarray"]["other_trees"].items():
-            print(f"XArray {sb['id']!r} {label} ({tree['member']}): {tree['counts']}")
+            print(f"XArray {sb['id']!a} {label} ({tree['member']}): {tree['counts']}")
     print(f"XArray swap cache: {xa['swap_cache']}")
     for row in xa["top_inodes"][:10]:
         print(f"XArray superblock {row['superblock']} inode {row['inode']}: "
-              f"{row['nodes']:,} nodes, {row['path'] or row['path_status']}")
+              f"{row['nodes']:,} nodes, {display(row['path'] or row['path_status'])}")
     print(f"XArray walked {xa['nodes_inspected']:,} nodes in {xa['seconds']:.3f}s "
           f"({xa['nodes_per_second']:,.0f} nodes/s)", file=sys.stderr)
 
@@ -1005,7 +1035,7 @@ def main():
         if sb["fs"] == "btrfs":
             pages = sb["btrfs_tree_pages"]
             size = f"{pages * report['page_size'] / 2**20:.1f} MiB" if pages is not None else "unknown"
-            print(f"Btrfs {sb['id']!r} ({sb['device']}) tree cache {size}")
+            print(f"Btrfs {sb['id']!a} ({sb['device']}) tree cache {size}")
         if sb["kind"] == "internal_shmem":
             for origin, pages in sb["internal_shmem_pages"].items():
                 print(f"Internal shmem {origin}: {pages * report['page_size'] / 2**20:.1f} MiB")

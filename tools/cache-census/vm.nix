@@ -19,6 +19,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("mkdir /btrfs /ext4; mount /dev/vdb /btrfs; mount /dev/vdc /ext4")
     machine.succeed("btrfs subvolume create /btrfs/subvol; mkdir /subvol; mount -o subvol=subvol /dev/vdb /subvol")
     machine.succeed("mount -o remount,huge=never /dev/shm")
+    machine.succeed("mkdir /ramfs; mount -t ramfs ramfs /ramfs")
     print(machine.succeed("${python}/bin/python -IB ${./workload.py} ${python}/bin/python ${./census.py}"))
     machine.succeed("strace -qq -f -e trace=open,openat,openat2,creat,ptrace,init_module,finit_module,delete_module,unlink,unlinkat,ioprio_set,setpriority -o /tmp/census.trace ionice -c3 ${python}/bin/python -IB ${./census.py} --xarray --dentries --top 5 --top-xa 5 --top-dirs 5 /tmp/audit.json")
     trace = machine.succeed("cat /tmp/census.trace")
