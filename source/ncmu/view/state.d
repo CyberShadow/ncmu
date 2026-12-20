@@ -1,9 +1,9 @@
 module ncmu.view.state;
 
-import std.algorithm : clamp, endsWith, max, min, startsWith;
+import std.algorithm : clamp, endsWith, max, min;
 import std.string : lastIndexOf;
 import ncmu.model.model : Accounting, Axis, Grouping, Model, Tree, TreeId;
-import ncmu.view.layout : Fold, Marker, Measure, Row, byteMeasure, layout, moreSuffix, rssMeasure;
+import ncmu.view.layout : Expansion, Marker, Measure, Row, autoExpand, byteMeasure, flatten, moreSuffix, rssMeasure;
 
 enum Navigate { up, down, pageUp, pageDown, first, last, toggle, right, enter, left, back }
 
@@ -81,24 +81,18 @@ struct ViewState
 
 struct AxisState
 {
-    private struct LayoutInputs
+    private struct ExpansionKey
     {
         Tree tree;
-        string rootKey;
-        uint height;
-        int nameWidth;
         Measure measure;
+        string rootKey;
     }
 
-    private LayoutInputs arranged;
     private Tree boundTree;
+    private Measure boundMeasure;
     private string[] roots;
-    private Fold[string] folds;
-    // A selected node must be visible. Only a missing paging row can fall
-    // back to its parent. The pin is a visible descendant whose path never
-    // crosses a fold. Refresh it on changed layout inputs, or move it up to
-    // the row being folded. Cursor movement leaves it alone.
-    private string pin;
+    private Expansion[ExpansionKey] expansions;
+    private bool revealSelection;
     private string selection;
     private int index;
 
@@ -110,11 +104,10 @@ struct AxisState
         roots = [rootKey];
     }
 
-    void bind(Tree tree)
+    void bind(Tree tree, Measure measure = byteMeasure)
     {
-        if (tree is boundTree)
+        if (tree is boundTree && measure == boundMeasure)
             return;
-        boundTree = tree;
         if (!roots.length)
             roots = [tree.root.key];
         else
@@ -132,7 +125,9 @@ struct AxisState
             if (surviving != nodeKey || !selection.endsWith(moreSuffix))
                 selection = surviving == roots[$ - 1] ? null : surviving;
         }
-        arranged = LayoutInputs.init;
+        boundTree = tree;
+        boundMeasure = measure;
+        revealSelection = true;
         message = null;
     }
 
@@ -161,17 +156,23 @@ struct AxisState
 
     Row[] arrange(Tree tree, uint height, int nameWidth, Measure measure = byteMeasure)
     {
+        bind(tree, measure);
         auto viewRoot = root(tree);
-        auto inputs = LayoutInputs(tree, viewRoot.key, height, nameWidth, measure);
-        if (inputs != arranged)
+        auto key = expansionKey;
+        auto expansion = key in expansions;
+        auto nodeKey = selectionNodeKey;
+        auto pin = nodeKey.length && nodeKey != viewRoot.key ? tree.byKey[nodeKey] : null;
+        if (expansion is null)
         {
-            pin = selectionNodeKey;
-            if (pin == viewRoot.key)
-                pin = null;
-            arranged = inputs;
+            expansions[key] = autoExpand(viewRoot, height, nameWidth, pin, measure);
+            expansion = key in expansions;
         }
-        auto pinnedNode = pin.length ? tree.byKey[pin] : null;
-        auto rows = layout(viewRoot, height, nameWidth, folds, pinnedNode, measure).rows;
+        // A carried selection can be behind a fold or outside a saved page.
+        // Reveal only its path, retaining every unrelated expansion and page.
+        else if (revealSelection && pin !is null)
+            expansion.reveal(viewRoot, pin, measure);
+        revealSelection = false;
+        auto rows = flatten(viewRoot, *expansion, measure).rows;
         if (!rows.length)
             return rows;
 
@@ -195,6 +196,16 @@ struct AxisState
                 assert(0, "selected paging row's parent is hidden: " ~ parentKey);
         }
         return rows;
+    }
+
+    private ExpansionKey expansionKey()
+    {
+        return ExpansionKey(boundTree, boundMeasure, roots[$ - 1]);
+    }
+
+    bool atTop() const
+    {
+        return roots.length <= 1;
     }
 
     private void select(const(Row)[] rows, int position, uint height)
@@ -229,9 +240,12 @@ struct AxisState
             case Navigate.back: assert(0);
             case Navigate.left:
                 if (row.marker == Marker.expanded)
-                    return fold(node.key);
+                {
+                    expansions[expansionKey].fold(node.key);
+                    return true;
+                }
                 if (parent.key == roots[$ - 1])
-                    return back();
+                    return false;
                 while (rows[--target].node !is parent) {}
                 break;
             case Navigate.toggle, Navigate.right, Navigate.enter:
@@ -248,7 +262,7 @@ struct AxisState
                             ++first;
                         ++limit;
                     }
-                    folds[parent.key] = Fold.open(cast(uint) limit);
+                    expansions[expansionKey].showPrefix(parent, limit, measure);
                     selection = measure.children(parent)[first].key;
                     return true;
                 }
@@ -257,12 +271,20 @@ struct AxisState
                     message = "no children";
                     return false;
                 }
-                if (action == Navigate.toggle && row.marker == Marker.expanded)
-                    return fold(node.key);
-                if (action != Navigate.enter && row.marker == Marker.collapsed)
+                if (action != Navigate.enter)
                 {
-                    folds[node.key] = Fold.open(4 * height);
-                    return true;
+                    if (row.marker == Marker.collapsed)
+                    {
+                        expansions[expansionKey].showPrefix(node, 4 * height, measure);
+                        return true;
+                    }
+                    if (action == Navigate.toggle)
+                    {
+                        expansions[expansionKey].fold(node.key);
+                        return true;
+                    }
+                    ++target;
+                    break;
                 }
                 roots ~= node.key;
                 selection = null;
@@ -273,23 +295,16 @@ struct AxisState
         return false;
     }
 
-    private bool fold(string key)
-    {
-        folds[key] = Fold.folded;
-        if (pin == key || pin.startsWith(key ~ '\x1f'))
-            pin = key;
-        return true;
-    }
-
     private bool back()
     {
-        if (roots.length == 1)
+        if (atTop)
         {
             message = "already at the top";
             return false;
         }
         selection = roots[$ - 1];
         roots.length--;
+        revealSelection = true;
         return true;
     }
 }

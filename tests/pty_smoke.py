@@ -51,8 +51,8 @@ class Terminal:
         self.output.extend(chunk)
         return chunk
 
-    def frame(self):
-        deadline = time.monotonic() + TIMEOUT
+    def frame(self, timeout=TIMEOUT):
+        deadline = time.monotonic() + timeout
         marker = f"\x1b]2;ncmu-frame:{self.frames + 1}\x07".encode()
         while marker not in self.pending:
             chunk = self.read(deadline)
@@ -62,9 +62,9 @@ class Terminal:
         self.stream.feed(frame)
         self.frames += 1
 
-    def key(self, key):
+    def key(self, key, *, timeout=TIMEOUT):
         os.write(self.master, key)
-        self.frame()
+        self.frame(timeout)
 
     def resize(self, width, height):
         self.screen.resize(lines=height, columns=width)
@@ -161,6 +161,11 @@ def navigation(binary, fixture):
         assert not terminal.has_tree_row("fixture filesystem")
         terminal.key(RIGHT)
         assert terminal.has_tree_row("fixture filesystem")
+        terminal.key(RIGHT)
+        terminal.breadcrumb("RAM", "6.05 KiB")
+        terminal.selected(10, "fixture filesystem", "1.95 KiB")
+        terminal.key(b"k")
+        terminal.selected(9, "Cached files", "1.95 KiB")
 
         terminal.key(b"\r")
         terminal.breadcrumb("RAM › Cached files", "1.95 KiB")
@@ -174,6 +179,20 @@ def navigation(binary, fixture):
         terminal.key(LEFT)
         assert not terminal.has_tree_row("File data")
         terminal.key(LEFT)
+        terminal.breadcrumb("RAM › Cached files", "1.95 KiB")
+        terminal.selected(8, "fixture filesystem", "1.95 KiB")
+
+        terminal.key(b"\x1b", timeout=0.8)
+        terminal.breadcrumb("RAM", "6.05 KiB")
+        terminal.selected(9, "Cached files", "1.95 KiB")
+        assert terminal.has_tree_row("File data")
+
+        terminal.key(b"\r")
+        terminal.breadcrumb("RAM › Cached files", "1.95 KiB")
+        terminal.key(b"q")
+        terminal.breadcrumb("RAM", "6.05 KiB")
+        terminal.selected(9, "Cached files", "1.95 KiB")
+        terminal.key(b"\x1b", timeout=0.8)
         terminal.breadcrumb("RAM", "6.05 KiB")
         terminal.selected(9, "Cached files", "1.95 KiB")
 
@@ -297,7 +316,7 @@ def monochrome(binary, fixture):
         assert b"The terminal must support at least 8 colours" in terminal.output
 
 
-def same_size_resize_keeps_pin(binary, fixture):
+def resize_keeps_scrolled_rows(binary, fixture):
     with run(binary, fixture) as terminal:
         terminal.frame()
         terminal.key(b"\x1bOF")
@@ -323,5 +342,5 @@ if __name__ == "__main__":
     terminal_hangup(binary, fixture)
     kernel_size(binary, fixture)
     monochrome(binary, fixture)
-    same_size_resize_keeps_pin(binary, fixture)
+    resize_keeps_scrolled_rows(binary, fixture)
     print("PTY navigation, resize, help, colours, and terminal hangup passed")

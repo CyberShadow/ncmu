@@ -14,7 +14,7 @@ int run(Model model, ColorMode mode)
     ViewState view;
     auto tree = view.tree(model);
     auto state = &view.current();
-    state.bind(tree);
+    state.bind(tree, view.measure);
 
     auto terminal = Terminal(mode);
     bool showPanel = true;
@@ -47,7 +47,7 @@ int run(Model model, ColorMode mode)
     {
         tree = view.tree(model);
         state = &view.current();
-        state.bind(tree);
+        state.bind(tree, view.measure);
         state.message = null;
         resize();
     }
@@ -102,7 +102,11 @@ int run(Model model, ColorMode mode)
                 Navigate action;
                 switch (key)
                 {
-                    case 'q': return 0;
+                    case 'q':
+                        if (state.atTop)
+                            return 0;
+                        action = Navigate.back;
+                        break;
                     case '?', KEY_F(1):
                         if (!geometry.tooSmall)
                             helpOffset = 0;
@@ -145,7 +149,7 @@ int run(Model model, ColorMode mode)
                     case 'l', KEY_RIGHT: action = Navigate.right; break;
                     case '\n', '\r', KEY_ENTER: action = Navigate.enter; break;
                     case 'h', KEY_LEFT: action = Navigate.left; break;
-                    case '\b', 127, KEY_BACKSPACE: action = Navigate.back; break;
+                    case 27, '\b', 127, KEY_BACKSPACE: action = Navigate.back; break;
                     default: continue;
                 }
                 arrange();

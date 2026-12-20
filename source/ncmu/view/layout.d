@@ -18,16 +18,82 @@ immutable Measure byteMeasure = Measure(
 immutable Measure rssMeasure = Measure(
     node => node.rss, node => node.childrenByRss, node => node.rssSiblingIndex, IntervalMode.leftAlign);
 
-struct Fold
+struct Expansion
 {
-    private uint limit;
-
-    enum folded = Fold(0);
-
-    static Fold open(uint limit)
+    private struct Entry
     {
-        assert(limit > 0);
-        return Fold(limit);
+        bool open;
+        size_t[] shown;
+    }
+
+    private Entry[string] entries;
+
+    version (unittest)
+    {
+        size_t heapPushes;
+        size_t nodeVisits;
+        size_t rowsUsed;
+    }
+
+    void fold(string key)
+    {
+        entries[key].open = false;
+    }
+
+    void showPrefix(Node node, size_t limit, Measure measure = byteMeasure)
+    {
+        import std.algorithm : min;
+
+        auto entry = &entries.require(node.key);
+        if (!entry.open && entry.shown.length)
+        {
+            entry.open = true;
+            return;
+        }
+
+        auto count = measure.children(node).length;
+        auto prefix = new size_t[min(limit, count)];
+        foreach (i, ref index; prefix)
+            index = i;
+        include(*entry, prefix, count);
+    }
+
+    void reveal(Node root, Node child, Measure measure)
+    {
+        import std.algorithm : canFind;
+
+        for (; child !is root; child = child.parent)
+        {
+            auto parent = child.parent;
+            auto index = measure.siblingIndex(child);
+            auto children = measure.children(parent);
+            assert(children[index] is child);
+            auto entry = &entries.require(parent.key);
+            entry.open = true;
+            if (!entry.shown.canFind(index))
+                include(*entry, [index], children.length);
+        }
+    }
+
+    private static void include(ref Entry entry, size_t[] added, size_t count)
+    {
+        import std.algorithm : sort, uniq;
+        import std.array : array;
+
+        entry.open = true;
+        entry.shown = (entry.shown ~ added).sort().uniq.array;
+        if (entry.shown.length + 1 == count)
+        {
+            size_t missing;
+            foreach (index; entry.shown)
+            {
+                if (index != missing)
+                    break;
+                ++missing;
+            }
+            entry.shown ~= missing;
+            entry.shown.sort();
+        }
     }
 }
 
@@ -69,15 +135,12 @@ struct Layout
     Row[] rows;
     version (unittest)
     {
-        size_t heapPushes;
         size_t nodeVisits;
-        size_t rowsUsed;
     }
 }
 
 private struct Parent
 {
-    Node node;
     Node[] children;
     int depth;
     size_t[] shown;
@@ -107,18 +170,17 @@ private bool lowerPriority(Candidate a, Candidate b)
     return a.order > b.order;
 }
 
-private struct LayoutBuilder
+private struct AutoExpansion
 {
     import std.container : Array, BinaryHeap;
 
     Node root;
     uint height;
     int maxAutoDepth;
-    const(Fold)[string] folds;
     Measure measure;
     Node[Node] pinnedChild;
 
-    Layout result;
+    Expansion result;
     size_t rowsUsed;
     size_t pushOrder;
     Parent*[Node] parents;
@@ -145,7 +207,7 @@ private struct LayoutBuilder
 
     void display(Node node, int depth)
     {
-        import std.algorithm : max, min;
+        import std.algorithm : max;
 
         version (unittest)
             ++result.nodeVisits;
@@ -153,24 +215,19 @@ private struct LayoutBuilder
         if (children.length == 0)
             return;
 
-        auto parent = new Parent(node, children, depth);
+        auto parent = new Parent(children, depth);
         parents[node] = parent;
 
         size_t forcedCount;
         bool autoExpand;
-        auto fold = node.key in folds;
         bool measured = measure.value(node) >= 0;
         if (node is root)
         {
             // At H=1 the mandatory floor and its remainder can take two rows.
             forcedCount = children.length <= max(1, height / 2)
                 ? children.length : max(1, height / 3);
-            if (fold !is null)
-                forcedCount = max(forcedCount, min(children.length, fold.limit));
             autoExpand = true;
         }
-        else if (fold !is null)
-            forcedCount = min(children.length, fold.limit);
         else
             autoExpand = depth < maxAutoDepth;
 
@@ -178,8 +235,6 @@ private struct LayoutBuilder
             push(parent, i, true);
         if (auto pin = node in pinnedChild)
         {
-            assert(node is root || fold is null || *fold != Fold.folded,
-                "pin crosses folded node: " ~ node.key);
             auto index = measure.siblingIndex(*pin);
             assert(children[index] is *pin);
             if (index >= forcedCount)
@@ -227,34 +282,35 @@ private struct LayoutBuilder
             }
         }
     }
+}
 
-    void emit(Parent* parent, long start, long end, ulong guides)
+private struct Flattener
+{
+    const(Expansion)* expansion;
+    Measure measure;
+    Layout result;
+
+    void emit(Node parent, int depth, const(size_t)[] shown, long start, long end, ulong guides)
     {
-        import std.algorithm : sort;
-
-        auto shown = parent.shown;
-        if (shown.length == 0)
-            return;
-        auto hidden = parent.children.length - shown.length;
+        auto children = measure.children(parent);
+        auto hidden = children.length - shown.length;
         assert(hidden != 1);
-        shown.sort();
-
         long offset = start;
-        long remainingBytes = parent.node.bytes;
-        auto remainingComp = hidden > 0 ? parent.node.comp.dup : null;
+        long remainingBytes = parent.bytes;
+        auto remainingComp = hidden > 0 ? parent.comp.dup : null;
         bool tiled = measure.intervals == IntervalMode.tile;
         foreach (position, index; shown)
         {
             version (unittest)
                 ++result.nodeVisits;
-            auto node = parent.children[index];
-            auto descendants = node in parents;
-            bool expanded = descendants !is null && (*descendants).shown.length > 0;
+            auto node = children[index];
+            auto descendants = node.key in expansion.entries;
+            bool expanded = descendants !is null && descendants.open;
             auto value = measure.value(node);
             Row row;
             row.node = node;
-            row.parent = parent.node;
-            row.depth = parent.depth + 1;
+            row.parent = parent;
+            row.depth = depth + 1;
             row.guides = guides;
             row.lastSibling = position + 1 == shown.length && hidden == 0;
             row.marker = expanded ? Marker.expanded : measure.children(node).length ? Marker.collapsed : Marker.leaf;
@@ -278,17 +334,17 @@ private struct LayoutBuilder
                     amount -= node.comp[i];
             }
             ulong childGuides = guides;
-            if (!row.lastSibling && parent.depth < ulong.sizeof * 8)
-                childGuides |= 1UL << parent.depth;
+            if (!row.lastSibling && depth < ulong.sizeof * 8)
+                childGuides |= 1UL << depth;
             // RSS passes the measured ancestor's start through unmeasured rows.
             if (expanded)
-                emit(*descendants, tiled ? row.start : start, row.end, childGuides);
+                emit(node, depth + 1, descendants.shown, tiled ? row.start : start, row.end, childGuides);
         }
         if (hidden > 0)
         {
             Row row;
-            row.parent = parent.node;
-            row.depth = parent.depth + 1;
+            row.parent = parent;
+            row.depth = depth + 1;
             row.guides = guides;
             row.lastSibling = true;
             row.parentStart = start;
@@ -309,18 +365,17 @@ private struct LayoutBuilder
 
 /// Greedy selection requires a nonincreasing measure along edges with a value
 /// at both ends. An unmeasured node admits only forced children from the root
-/// floor, explicit opens, or pins.
-Layout layout(Node root, uint height, int nameColumnWidth,
-    const(Fold)[string] folds = null, Node pin = null, Measure measure = byteMeasure)
+/// floor or the pin.
+Expansion autoExpand(Node root, uint height, int nameColumnWidth,
+    Node pin = null, Measure measure = byteMeasure)
 {
-    import std.algorithm : clamp;
+    import std.algorithm : clamp, sort;
 
     assert(height > 0);
-    LayoutBuilder builder;
+    AutoExpansion builder;
     builder.root = root;
     builder.height = height;
     builder.maxAutoDepth = clamp((nameColumnWidth - 12) / 2, 2, 6);
-    builder.folds = folds;
     builder.measure = measure;
     builder.queue = typeof(builder.queue)(builder.storage);
 
@@ -335,11 +390,24 @@ Layout layout(Node root, uint height, int nameColumnWidth,
 
     builder.display(root, 0);
     builder.choose();
-    if (auto parent = root in builder.parents)
-        builder.emit(*parent, 0, measure.value(root), 0);
+    foreach (node, parent; builder.parents)
+        if (parent.shown.length)
+        {
+            assert(node.key !in builder.result.entries, "duplicate expanded node key: " ~ node.key);
+            parent.shown.sort();
+            builder.result.entries[node.key] = Expansion.Entry(true, parent.shown);
+        }
     version (unittest)
         builder.result.rowsUsed = builder.rowsUsed;
     return builder.result;
+}
+
+Layout flatten(Node root, ref const Expansion expansion, Measure measure = byteMeasure)
+{
+    auto flattener = Flattener(&expansion, measure);
+    if (auto entry = root.key in expansion.entries)
+        flattener.emit(root, 0, entry.shown, 0, measure.value(root), 0);
+    return flattener.result;
 }
 
 version (unittest)
@@ -369,6 +437,15 @@ version (unittest)
                 node.comp[slot] += amount;
         }
         return node;
+    }
+
+    private Layout autoLayout(Node root, uint height, int width, Node pin = null,
+        Measure measure = byteMeasure)
+    {
+        auto expansion = autoExpand(root, height, width, pin, measure);
+        auto result = flatten(root, expansion, measure);
+        assert(expansion.rowsUsed == result.rows.length);
+        return result;
     }
 
     private void checkTiling(Node root, Layout result)
@@ -429,7 +506,6 @@ version (unittest)
             if (row.lastSibling)
                 assert(row.end == row.parentEnd);
         }
-        assert(result.rowsUsed == result.rows.length);
     }
 }
 
@@ -461,7 +537,9 @@ unittest
         {
             int width = sample % 2 == 0 ? 16 : 20;
             int depthLimit = (width - 12) / 2;
-            auto result = layout(root, height, width);
+            auto expansion = autoExpand(root, height, width);
+            auto result = flatten(root, expansion);
+            assert(expansion.rowsUsed == result.rows.length);
             assert(result.rows.length <= height);
             checkTiling(root, result);
 
@@ -506,7 +584,7 @@ unittest
                 {
                     sawCostTwoException = true;
                     assert(count == 0 && parent.children.length > 1);
-                    assert(result.rowsUsed >= height - 1);
+                    assert(expansion.rowsUsed >= height - 1);
                 }
             }
         }
@@ -520,11 +598,13 @@ unittest
         testLeaf("c", 2, 6), testLeaf("d", 3, 1));
     auto root = testParent("root", branch);
 
-    auto folded = layout(root, 2, 20, [branch.key: Fold.folded]);
+    auto expansion = autoExpand(root, 2, 20);
+    auto folded = flatten(root, expansion);
     assert(folded.rows.length == 1 && folded.rows[0].marker == Marker.collapsed);
     checkTiling(root, folded);
 
-    auto opened = layout(root, 2, 20, [branch.key: Fold.open(1)]);
+    expansion.showPrefix(branch, 1);
+    auto opened = flatten(root, expansion);
     assert(opened.rows.length == 3 && opened.rows[0].marker == Marker.expanded);
     assert(opened.rows[1].node is branch.children[0]);
     auto more = opened.rows[2];
@@ -533,21 +613,32 @@ unittest
     assert(more.bytes == 23 && more.comp == [12L, 11L]);
     checkTiling(root, opened);
 
-    auto extended = layout(root, 2, 20, [branch.key: Fold.open(2)]);
+    expansion.showPrefix(branch, 2);
+    auto extended = flatten(root, expansion);
     assert(extended.rows.length == 4 && extended.rows[2].node is branch.children[1]);
     assert(extended.rows[3].hiddenCount == 2 && extended.rows[3].key == more.key);
     checkTiling(root, extended);
 
-    auto promoted = layout(root, 2, 20, [branch.key: Fold.open(3)]);
+    expansion.showPrefix(branch, 3);
+    auto promoted = flatten(root, expansion);
     assert(promoted.rows.length == 5 && promoted.rows[$ - 1].node is branch.children[3]);
     assert(promoted.rows[$ - 1].lastSibling);
     checkTiling(root, promoted);
 
+    expansion.fold(branch.key);
+    assert(flatten(root, expansion).rows == folded.rows);
+    expansion.showPrefix(branch, 1);
+    assert(flatten(root, expansion).rows == promoted.rows);
+
+    import std.conv : to;
+
     Node[] categories;
     foreach (i; 0 .. 8)
-        categories ~= testLeaf("category", 8 - i);
+        categories ~= testLeaf("category" ~ to!string(i), 8 - i);
     auto top = testParent("top", categories);
-    auto paged = layout(top, 2, 20, [top.key: Fold.open(4)]);
+    Expansion topExpansion;
+    topExpansion.showPrefix(top, 4);
+    auto paged = flatten(top, topExpansion);
     assert(paged.rows.length == 5 && paged.rows[$ - 1].hiddenCount == 4);
     foreach (i; 0 .. 4)
         assert(paged.rows[i].node is top.children[i]);
@@ -556,15 +647,20 @@ unittest
 
 unittest
 {
+    import std.conv : to;
+
     auto grandchild = testLeaf("grandchild", 1);
     auto last = testParent("last", grandchild);
     Node[] children;
     foreach (i; 0 .. 8)
-        children ~= testLeaf("sibling", 9 - i);
+        children ~= testLeaf("sibling" ~ to!string(i), 9 - i);
     auto branch = testParent("branch", children ~ last);
     auto root = testParent("root", branch);
 
-    auto opened = layout(root, 2, 20, [branch.key: Fold.open(8), last.key: Fold.open(1)]);
+    auto expansion = autoExpand(root, 2, 20);
+    expansion.showPrefix(branch, 8);
+    expansion.showPrefix(last, 1);
+    auto opened = flatten(root, expansion);
     assert(opened.rows.length == 11);
     assert(opened.rows[$ - 2].node is last && opened.rows[$ - 2].marker == Marker.expanded);
     assert(opened.rows[$ - 1].node is grandchild);
@@ -580,7 +676,7 @@ unittest // Equal values favor smaller depth over insertion order and sibling in
     auto a = testParent("a", deeper);
     auto b = testLeaf("b", 10);
     auto c = testLeaf("c", 1);
-    auto shallowWins = layout(testParent("root", a, b, c), 3, 20);
+    auto shallowWins = autoLayout(testParent("root", a, b, c), 3, 20);
     assert(shallowWins.rows.map!(row => row.node).array == [a, b, c]);
 }
 
@@ -597,7 +693,7 @@ unittest // Equal values at equal depth favor smaller sibling index over inserti
     auto c = testLeaf("c", 1);
     auto anchor = testParent("anchor", a, b, c);
     // a0 queues a1 before b is accepted and queues its lower-index child b0.
-    auto lowerIndexWins = layout(testParent("root", anchor), 7, 20);
+    auto lowerIndexWins = autoLayout(testParent("root", anchor), 7, 20);
     assert(lowerIndexWins.rows.map!(row => row.node).array == [anchor, a, a0, null, b, b0, c]);
     assert(lowerIndexWins.rows[3].hiddenCount == 2);
 }
@@ -609,7 +705,7 @@ unittest
     auto branch = testParent("branch", testLeaf("first", 10), last);
     auto root = testParent("root", branch);
 
-    auto result = layout(root, 4, 20);
+    auto result = autoLayout(root, 4, 20);
     assert(result.rows.length == 4 && result.rows[$ - 1].node is grandchild);
     assert(result.rows[2].node is last && result.rows[2].marker == Marker.expanded);
     assert(result.rows[2].lastSibling && result.rows[$ - 1].guides == 0);
@@ -626,13 +722,14 @@ unittest
 
     // The branch's first child fills the budget. The larger root sibling
     // costs one more row, while last can replace the branch's remainder.
-    auto result = layout(root, 4, 20);
+    auto expansion = autoExpand(root, 4, 20);
+    auto result = flatten(root, expansion);
     assert(result.rows.length == 4 && result.rows[2].node is last);
     assert(result.rows[3].parent is root && result.rows[3].hiddenCount == 2);
     checkTiling(root, result);
 
-    // Reaching last during selection honors its open override.
-    auto opened = layout(root, 4, 20, [last.key: Fold.open(1)]);
+    expansion.showPrefix(last, 1);
+    auto opened = flatten(root, expansion);
     assert(opened.rows.length == 5 && opened.rows[3].node is grandchild);
     assert(opened.rows[4].parent is root && opened.rows[4].hiddenCount == 2);
     checkTiling(root, opened);
@@ -644,15 +741,15 @@ unittest
     auto branch = testParent("branch", testLeaf("other", 2), target);
     auto ancestor = testParent("ancestor", branch);
     auto root = testParent("root", testLeaf("largest", 10), testLeaf("middle", 5), ancestor);
-    auto result = layout(root, 2, 16, null, target);
+    auto result = autoLayout(root, 2, 16, target);
     assert(result.rows.length == 6);
     assert(result.rows[2].node is ancestor && result.rows[2].marker == Marker.expanded);
     assert(result.rows[3].node is branch && result.rows[3].marker == Marker.expanded);
     assert(result.rows[5].node is target && result.rows[5].depth == 3);
     checkTiling(root, result);
 
-    // A pin can end at a folded node without reopening it.
-    auto folded = layout(root, 2, 16, [ancestor.key: Fold.folded], ancestor);
+    // A pin can end at a collapsed node without opening it.
+    auto folded = autoLayout(root, 2, 16, ancestor);
     assert(folded.rows.length == 3);
     assert(folded.rows[2].node is ancestor && folded.rows[2].marker == Marker.collapsed);
     checkTiling(root, folded);
@@ -661,7 +758,7 @@ unittest
 unittest
 {
     auto root = testParent("root", testLeaf("a", 10), testLeaf("b", 9), testLeaf("c", 8));
-    auto result = layout(root, 1, 16);
+    auto result = autoLayout(root, 1, 16);
     assert(result.rows.length == 2);
     assert(result.rows[0].node is root.children[0] && result.rows[1].hiddenCount == 2);
     checkTiling(root, result);
@@ -683,19 +780,19 @@ unittest
     foreach (i, child; branch.childrenByRss)
         child.rssSiblingIndex = i;
 
-    auto result = layout(root, 4, 20, null, null, rssMeasure);
-    assert(result.rows.length == 4 && result.rowsUsed == result.rows.length);
+    auto result = autoLayout(root, 4, 20, null, rssMeasure);
+    assert(result.rows.length == 4);
     assert(result.rows[1].node is b && result.rows[1].start == 0 && result.rows[1].end == 26);
     assert(result.rows[2].node is a && result.rows[2].start == 0 && result.rows[2].end == 21);
     auto more = result.rows[3];
     assert(more.hiddenCount == 2 && more.start == -1 && more.end == -1);
     assert(more.bytes == 9 && more.comp == [3L, 6L]);
 
-    auto full = layout(root, 5, 20, null, null, rssMeasure);
-    assert(full.rows.length == 5 && full.rowsUsed == full.rows.length);
+    auto full = autoLayout(root, 5, 20, null, rssMeasure);
+    assert(full.rows.length == 5);
     assert(full.rows[3].node is missing && full.rows[3].start == -1 && full.rows[3].end == -1);
 
-    auto pinned = layout(root, 2, 20, null, a, rssMeasure);
+    auto pinned = autoLayout(root, 2, 20, a, rssMeasure);
     assert(pinned.rows.length == 3 && pinned.rows[1].node is a && pinned.rows[2].hiddenCount == 3);
 }
 
@@ -711,8 +808,8 @@ unittest // Measured zero outranks a shallower unmeasured candidate.
     root.childrenByRss = [anchor, absent, other];
     anchor.childrenByRss = [zero];
 
-    auto result = layout(root, 3, 50, null, null, rssMeasure);
-    assert(result.rows.length == 3 && result.rowsUsed == result.rows.length);
+    auto result = autoLayout(root, 3, 50, null, rssMeasure);
+    assert(result.rows.length == 3);
     assert(result.rows[0].node is anchor && result.rows[1].node is zero);
     assert(result.rows[2].parent is root && result.rows[2].hiddenCount == 2);
 }
@@ -730,16 +827,13 @@ unittest // An unmeasured root keeps its floor but never starts an auto chain.
     {
         auto root = testParent("root", children[0 .. count]);
         root.childrenByRss = root.children;
-        auto result = layout(root, 12, 50, null, null, rssMeasure);
+        auto result = autoLayout(root, 12, 50, null, rssMeasure);
         auto shown = count == 6 ? 6 : 4;
         assert(result.rows.length == (count == 6 ? 6 : 5));
-        assert(result.rowsUsed == result.rows.length);
         foreach (i; 0 .. shown)
             assert(result.rows[i].node is children[i]);
         if (count == 7)
             assert(result.rows[4].parent is root && result.rows[4].hiddenCount == 3);
-        auto opened = layout(root, 12, 50, [root.key: Fold.open(1)], null, rssMeasure);
-        assert(opened.rows == result.rows);
     }
 }
 
@@ -779,19 +873,21 @@ unittest
     {
         (*gap)["role"] = JSONValue(role);
         auto root = parseModel(document.toString()).trees[TreeId("ram", Axis.processes)].root;
-        auto collapsed = layout(root, 5, 50, null, null, rssMeasure);
+        auto expansion = autoExpand(root, 5, 50, null, rssMeasure);
+        auto collapsed = flatten(root, expansion, rssMeasure);
         assert(collapsed.rows.map!(row => row.name).array == ["anchor", "branch", "gap", "sibling"]);
         auto gapRow = collapsed.rows[2];
         assert(gapRow.marker == Marker.collapsed && gapRow.start == -1 && gapRow.end == -1);
         assert(renderRuns(rssRuns(1, 100, gapRow.start, gapRow.end)).length == 0);
 
-        auto opened = layout(root, 5, 50, [gapRow.key: Fold.open(1)], null, rssMeasure);
+        expansion.showPrefix(gapRow.node, 1, rssMeasure);
+        auto opened = flatten(root, expansion, rssMeasure);
         assert(opened.rows.map!(row => row.name).array == ["anchor", "branch", "gap", "large", "sibling"]);
         auto large = opened.rows[3];
         assert(large.start == opened.rows[1].start && large.end == large.start + 100);
         assert(large.parentEnd == -1 && renderRuns(rssRuns(1, 100, large.start, large.end))[0].bg == MUTED);
 
-        auto pinned = layout(root, 5, 50, null, large.node, rssMeasure);
+        auto pinned = autoLayout(root, 5, 50, large.node, rssMeasure);
         assert(pinned.rows == opened.rows);
     }
 }
@@ -804,8 +900,8 @@ unittest
 
     auto model = parseModel(readText("tests/fixtures/model.json"));
     auto root = model.trees[TreeId("ram", Axis.type, Grouping.parentTree, Accounting.fair)].root;
-    auto first = layout(root, 4, 50);
-    auto second = layout(root, 4, 50);
+    auto first = autoLayout(root, 4, 50);
+    auto second = autoLayout(root, 4, 50);
     assert(first.rows == second.rows);
     assert(first.rows.length == 4 && first.rows[0].name == "Free");
     assert(first.rows[2].name == "fixture filesystem"
@@ -815,6 +911,8 @@ unittest
 
 unittest
 {
+    import std.conv : to;
+    import std.conv : to;
     import std.stdio : writeln;
 
     enum uint height = 40;
@@ -825,7 +923,9 @@ unittest
     foreach (i, ref branch; root.children)
     {
         branch = new Node;
+        branch.key = to!string(i);
         branch.parent = root;
+        branch.key = "\x1f" ~ i.to!string;
         branch.siblingIndex = i;
         branch.children = new Node[i == 9 ? 99_989 : 100_000];
         branch.bytes = branch.children.length;
@@ -836,6 +936,7 @@ unittest
         {
             leaf = new Node;
             leaf.parent = branch;
+            leaf.key = branch.key ~ '\x1f' ~ j.to!string;
             leaf.siblingIndex = j;
             leaf.bytes = 1;
             leaf.comp = leafComp;
@@ -845,10 +946,12 @@ unittest
     root.comp = [root.bytes];
     assert(nodes == 1_000_000 && root.children[0].children.length == 100_000);
 
-    auto result = layout(root, height, 50);
-    writeln("1M-node layout at H=", height, ": ", result.heapPushes, " heap pushes, ",
-        result.nodeVisits, " node visits");
-    assert(result.rowsUsed == result.rows.length && result.rows.length == height);
-    assert(result.heapPushes <= 3 * height);
+    auto expansion = autoExpand(root, height, 50);
+    auto result = flatten(root, expansion);
+    writeln("1M-node layout at H=", height, ": ", expansion.heapPushes, " heap pushes, ",
+        expansion.nodeVisits, " auto-expansion node visits, ", result.nodeVisits, " flatten node visits");
+    assert(expansion.rowsUsed == result.rows.length && result.rows.length == height);
+    assert(expansion.heapPushes <= 3 * height);
+    assert(expansion.nodeVisits <= 3 * height);
     assert(result.nodeVisits <= 3 * height);
 }

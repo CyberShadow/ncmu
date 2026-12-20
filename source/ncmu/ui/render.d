@@ -192,7 +192,7 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
         screen.put(slot.x + 2, y, width - slot.x - 2, type.legend, muted);
     }
     screen.put(1, height - 2, width - 1, model.provenance.join(" · "), muted);
-    enum actions = "? Help  q Quit";
+    auto actions = state.atTop ? "? Help  q Quit" : "? Help  q Back";
     int actionX = width - cast(int) actions.length - 1;
     auto hints = id.axis == Axis.processes
         ? "↑↓ Move  Space Fold  m View  a Mode  t Group"
@@ -327,15 +327,15 @@ private string[] helpLines(int width)
     immutable string[] paragraphs = [
         "↑↓ / j k / PgUp / PgDn / Home / End    Select a row",
         "Space    Expand or fold",
-        "→ / l    Expand a collapsed row or open an expanded row",
+        "→ / l    Expand or select the first child",
         "Enter    Open the selected row as the view root",
-        "← / h    Fold, select the parent, or return to the last root",
-        "Backspace    Return to the last root",
+        "← / h    Fold or select the parent",
+        "Esc / Backspace / q    Return to the last root",
         "1–4    Select Type, Units, Processes or Files",
         "m    Cycle RAM, Swap and Not yet on disk",
         "a    Cycle accounting on Processes",
         "t    Toggle parent tree or program grouping on Processes",
-        "Tab    Toggle panel       Ctrl-L    Redraw       q    Quit",
+        "Tab    Toggle panel       Ctrl-L    Redraw       q    Quit at the top",
         "? / F1    Open help",
         "",
         "Bars share the view root's scale. Grey marks the parent span in 256-colour mode.",

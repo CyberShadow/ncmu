@@ -37,11 +37,12 @@ version (unittest)
         AxisState state;
         Row[] rows;
 
-        this(Tree tree)
+        this(Tree tree, int width = 100, int height = 30)
         {
             this.tree = tree;
             state = AxisState(tree.root.key);
-            resize(100, 30);
+            state.bind(tree);
+            resize(width, height);
         }
 
         void press(Navigate action)
@@ -128,8 +129,7 @@ unittest // At 80×16 all selection metrics fit, with breakdown before the short
     initLocale();
     auto model = fixture();
     auto tree = model.trees[TreeId("ram", Axis.type)];
-    auto view = Navigation(tree);
-    view.resize(80, 16);
+    auto view = Navigation(tree, 80, 16);
     view.press(Navigate.down);
     auto screen = render(model, tree, view.state, view.rows, view.geometry);
     auto top = view.geometry.firstRow - 2;
@@ -200,6 +200,9 @@ unittest // Space hides children, and Right on the collapsed row opens them in p
     assert(view.state.root(view.tree).name == "RAM");
     assert(view.selected.name == "Cached files" && view.selected.marker == Marker.expanded);
     assert(view.rows.any!(row => row.name == "fixture filesystem"));
+    view.press(Navigate.right);
+    assert(view.state.root(view.tree) is view.tree.root);
+    assert(view.selected.name == "fixture filesystem");
 }
 
 unittest // Left folds an expanded row and then selects its parent.
@@ -217,33 +220,29 @@ unittest // Left folds an expanded row and then selects its parent.
     assert(view.selected.name == "Cached files");
 }
 
-unittest // Returning from a re-root restores the row that was opened.
+unittest // Back restores the previous rows and selection after changes in the focused root.
 {
-    foreach (open; [Navigate.enter, Navigate.right])
-        foreach (back; [Navigate.left, Navigate.back])
-        {
-            auto view = navigation();
-            view.press(Navigate.down);
-            assert(view.selected.marker == Marker.expanded);
-            if (back == Navigate.left)
-            {
-                view.press(Navigate.down);
-                view.press(Navigate.left);
-                view.press(Navigate.left);
-            }
-            auto key = view.selected.key;
-            view.press(open);
-            assert(view.state.root(view.tree).name == "Cached files");
-            assert(view.selected.name == "fixture filesystem");
-            if (back == Navigate.back)
-                assert(view.selected.marker == Marker.expanded);
-            else
-                assert(view.selected.marker == Marker.collapsed);
+    auto view = navigation();
+    view.press(Navigate.down);
+    auto previous = view.rows;
+    auto key = view.selected.key;
+    assert(view.state.atTop());
 
-            view.press(back);
-            assert(view.state.root(view.tree).name == "RAM");
-            assert(view.selected.key == key);
-        }
+    view.press(Navigate.enter);
+    assert(!view.state.atTop());
+    assert(view.state.root(view.tree).name == "Cached files");
+    assert(view.selected.name == "fixture filesystem" && view.selected.marker == Marker.expanded);
+    view.press(Navigate.left);
+    assert(view.selected.marker == Marker.collapsed);
+    view.press(Navigate.left);
+    assert(view.state.root(view.tree).name == "Cached files");
+    assert(view.selected.marker == Marker.collapsed);
+
+    view.press(Navigate.back);
+    assert(view.state.atTop());
+    assert(view.state.root(view.tree) is view.tree.root);
+    assert(view.selected.key == key);
+    assert(view.rows == previous);
 }
 
 unittest // Enter on a leaf and Back at the original root explain why the view stays put.
@@ -255,50 +254,41 @@ unittest // Enter on a leaf and Back at the original root explain why the view s
     assert(view.state.root(view.tree).name == "RAM" && view.selected.name == "Free");
 
     view.press(Navigate.back);
-    assert(view.state.message == "already at the top");
+    assert(view.state.atTop());
     assert(view.state.root(view.tree).name == "RAM" && view.selected.name == "Free");
 }
 
 unittest // More pages in hidden children and selects the first new one.
 {
-    import std.algorithm : countUntil;
-
-    auto view = navigation();
-    auto row = view.rows.countUntil!(row => row.name == "File data");
-    assert(row >= 0);
-    foreach (_; 0 .. row)
-        view.press(Navigate.down);
-    if (view.selected.marker == Marker.collapsed)
-        view.press(Navigate.right);
-    auto more = view.rows[view.state.selected + 1 .. $]
-        .countUntil!(row => row.node is null && row.parent.name == "File data");
-    assert(more >= 0);
-    foreach (_; 0 .. more + 1)
-        view.press(Navigate.down);
-    auto page = view.selected;
-    assert(page.parent.name == "File data" && page.hiddenCount > 0);
-    view.press(Navigate.enter);
-    assert(view.selected.name == "fixture extent 003");
+    foreach (action; [Navigate.enter, Navigate.toggle, Navigate.right])
+    {
+        auto view = navigation();
+        view.selectRow((ref row) => row.name == "File data");
+        if (view.selected.marker == Marker.collapsed)
+            view.press(Navigate.right);
+        view.selectRow((ref row) => row.node is null && row.parent.name == "File data");
+        view.press(action);
+        assert(view.state.atTop());
+        assert(view.selected.name == "fixture extent 003");
+    }
 }
 
-unittest // A disappearing paging row falls back to its visible parent.
+unittest // Resize retains the paging row and scrolls to keep it selected.
 {
     auto view = navigation();
     view.selectRow((ref row) => row.node is null && row.parent.name == "File data");
-    auto parent = view.selected.parent;
-    view.resize(70, 16);
-    assert(!view.rows.any!(row => row.node is null && row.parent is parent));
-    assert(view.selected.node is parent);
-}
+    auto rows = view.rows;
+    auto key = view.selected.key;
 
-unittest // The first row is selected when the disappearing paging row belongs to the root.
-{
-    auto view = navigation();
     view.resize(70, 16);
-    view.selectRow((ref row) => row.node is null && row.parent is view.tree.root);
+    assert(view.rows == rows && view.selected.key == key);
+    assert(view.rows.length > view.geometry.listHeight);
+    assert(view.state.scroll > 0);
+    assert(view.state.scroll <= view.state.selected);
+    assert(view.state.selected < view.state.scroll + view.geometry.listHeight);
+
     view.resize(100, 50);
-    assert(!view.rows.any!(row => row.node is null && row.parent is view.tree.root));
-    assert(view.state.selected == 0 && view.selected.node is view.tree.root.children[0]);
+    assert(view.rows == rows && view.selected.key == key);
 }
 
 unittest // Back uses only the root stack when the window cannot show rows.
@@ -317,39 +307,15 @@ unittest // Back uses only the root stack when the window cannot show rows.
     assert(view.selected.key == key);
 }
 
-unittest // A pin outside the visible prefix does not consume any of the next page.
-{
-    import std.algorithm : all, canFind, count, filter, map;
-    import std.array : array;
-
-    foreach (action; [Navigate.toggle, Navigate.enter, Navigate.right])
-    {
-        auto view = navigation();
-        view.selectRow((ref row) => row.name == "File data");
-        view.press(Navigate.enter);
-        view.selectRow((ref row) => row.name == "fixture extent 015");
-        view.resize(70, 16);
-        auto visible = view.rows.filter!(row => row.node !is null).map!(row => row.name).array;
-        assert(visible == ["fixture extent 000", "fixture extent 015"]);
-        view.selectRow((ref row) => row.node is null);
-        assert(view.selected.hiddenCount == 98);
-
-        view.press(action);
-        assert(view.selected.name == "fixture extent 001");
-        assert(view.rows.count!(row => row.node !is null && !visible.canFind(row.name)) == 12);
-        assert(visible.all!(name => view.rows.any!(row => row.name == name)));
-    }
-}
-
 unittest // A page also includes the last child when it would leave a singleton remainder.
 {
     import std.algorithm : count;
 
     auto view = navigation();
     view.selectRow((ref row) => row.name == "File data");
-    view.press(Navigate.enter);
-    view.selectRow((ref row) => row.name == "fixture extent 015");
     view.resize(100, 17);
+    view.press(Navigate.enter);
+    assert(view.geometry.listHeight == 4);
     foreach (_; 0 .. 5)
     {
         view.selectRow((ref row) => row.node is null);
@@ -446,27 +412,52 @@ private Tree wideTree(bool deep = false)
     return tree;
 }
 
-unittest // Returning to a pinned non-leaf keeps it visible in subsequent pages.
+unittest // First expansion is capped, and folding preserves paging across resize.
 {
-    import std.algorithm : count;
+    import std.algorithm : filter;
+    import std.array : array;
 
-    auto tree = wideTree();
-    auto subtree = tree.root.children[30];
-    auto view = Navigation(tree);
+    auto view = Navigation(wideTree(true), 60, 16);
+    auto branch = view.tree.root.children[0];
+    assert(view.selected.node is branch && view.selected.marker == Marker.collapsed);
+    auto siblings = view.rows[1 .. $];
+    view.press(Navigate.right);
+    assert(view.selected.node is branch && view.selected.marker == Marker.expanded);
+    auto page = view.rows[1 .. $].filter!(row => row.parent is branch).array;
+    assert(page.length == 4 * view.geometry.listHeight + 1);
+    assert(page[$ - 1].hiddenCount == branch.children.length - 4 * view.geometry.listHeight);
+    assert(view.rows[1 + page.length .. $] == siblings);
+    view.selectRow((ref row) => row.node is null && row.parent is branch);
+    view.press(Navigate.right);
+    auto paged = view.rows;
+
+    view.selectRow((ref row) => row.node is branch);
+    view.press(Navigate.toggle);
+    assert(view.rows[1 .. $] == siblings);
     view.resize(100, 50);
-    view.selectRow((ref row) => row.node is subtree);
-    view.resize(60, 16);
-    view.press(Navigate.enter);
-    view.press(Navigate.back);
-    assert(view.selected.node is subtree);
-    assert(view.rows[$ - 1].hiddenCount == 48);
+    view.press(Navigate.toggle);
+    assert(view.rows == paged);
+}
 
+unittest // Opening a branch leaves its grandchildren collapsed until opened explicitly.
+{
+    auto view = Navigation(wideTree(true));
+    auto nested = view.tree.root.children[30];
     view.press(Navigate.last);
     view.press(Navigate.enter);
-    assert(view.selected.name == "item-01");
-    assert(view.rows.any!(row => row.node is subtree));
-    assert(view.rows.count!(row => row.parent is tree.root && row.node !is null) == 14);
-    assert(view.rows[$ - 1].hiddenCount == 36);
+    view.selectRow((ref row) => row.node is nested);
+    view.press(Navigate.right);
+    assert(view.selected.node is nested && view.selected.marker == Marker.expanded);
+    view.press(Navigate.right);
+    assert(view.selected.name == "inside" && view.selected.marker == Marker.collapsed);
+    view.press(Navigate.right);
+    assert(view.selected.marker == Marker.expanded);
+    auto expanded = view.rows;
+    view.selectRow((ref row) => row.node is nested);
+    view.press(Navigate.left);
+    assert(!view.rows.any!(row => row.name == "inside"));
+    view.press(Navigate.right);
+    assert(view.rows == expanded);
 }
 
 unittest // Every palette swatch fits above the footer at the minimum size.
@@ -524,45 +515,14 @@ unittest // Both ends of the wrapped help remain readable at 60×16.
     assert(!tail.canFind("…"));
 }
 
-unittest // Folding at or above the pin retains the folded row and hides its children.
-{
-    foreach (fromChild; [false, true])
-        foreach (fold; [Navigate.toggle, Navigate.left])
-        {
-            auto view = Navigation(wideTree());
-            auto item = view.tree.root.children[30];
-            view.resize(100, 50);
-            view.selectRow((ref row) => row.node is item);
-            if (fromChild)
-            {
-                if (view.selected.marker == Marker.collapsed)
-                    view.press(Navigate.right);
-                view.press(Navigate.down);
-                assert(view.selected.name == "inside");
-            }
-            view.resize(60, 16);
-            view.press(fromChild ? Navigate.left : Navigate.right);
-            assert(view.selected.node is item && view.selected.marker == Marker.expanded);
-            view.press(fold);
-            assert(view.selected.node is item && view.selected.marker == Marker.collapsed);
-            assert(view.rows.any!(row => row.name == "item-00"));
-            assert(!view.rows.any!(row => row.name == "inside"));
-        }
-}
-
-unittest // Repeated resize or Tab with no panel leaves the existing pin in place.
+unittest // Changing panel visibility leaves the expanded rows unchanged.
 {
     auto view = navigation();
     view.press(Navigate.last);
-    assert(view.selected.name == "Unresolved cache");
-    view.resize(60, 16);
-    view.press(Navigate.down);
-    assert(view.selected.name != "Unresolved cache");
     auto rows = view.rows;
-    view.resize(60, 16);
-    assert(view.rows == rows);
+    auto key = view.selected.key;
     view.tab();
-    assert(view.rows == rows);
+    assert(view.rows == rows && view.selected.key == key);
 }
 
 version (unittest)
@@ -576,17 +536,12 @@ private struct Lifecycle
 
     Navigation view;
     string[] roots;
-    string selection, pin;
-    string arrangedRoot;
-    int arrangedHeight, arrangedWidth;
+    string selection;
 
     this(Tree tree)
     {
         view = Navigation(tree);
         roots = [tree.root.key];
-        arrangedRoot = tree.root.key;
-        arrangedHeight = view.geometry.listHeight;
-        arrangedWidth = view.geometry.nameWidth;
         selection = view.selected.key;
     }
 
@@ -619,14 +574,11 @@ private struct Lifecycle
                         ++first;
                     selection = row.parent.children[first].key;
                 }
-                else if (opens && row.marker != Marker.leaf && !folding && !expanding)
+                else if (action == Navigate.enter && row.marker != Marker.leaf)
                 {
                     roots ~= row.key;
                     selection = null;
                 }
-                else if (folding && (pin == row.key || pin.startsWith(row.key ~ '')))
-                    pin = row.key;
-
                 movement = action <= Navigate.last;
                 if (movement)
                 {
@@ -635,12 +587,10 @@ private struct Lifecycle
                     selection = oldRows[clamp(position + deltas[action],
                         0, cast(int) oldRows.length - 1)].key;
                 }
-                if (action == Navigate.left && !folding)
-                {
-                    backing = row.parent.key == oldRoot;
-                    if (!backing)
-                        selection = row.parent.key;
-                }
+                if (action == Navigate.left && !folding && row.parent.key != oldRoot)
+                    selection = row.parent.key;
+                if (action == Navigate.right && row.marker == Marker.expanded)
+                    selection = oldRows[position + 1].key;
             }
             if (backing && roots.length > 1)
             {
@@ -659,17 +609,6 @@ private struct Lifecycle
         height = view.geometry.listHeight;
         if (!height)
             return;
-        if (root != arrangedRoot || height != arrangedHeight ||
-            view.geometry.nameWidth != arrangedWidth)
-        {
-            pin = selection.endsWith(moreSuffix) ? selection[0 .. $ - moreSuffix.length] : selection;
-            if (pin == root)
-                pin = null;
-            arrangedRoot = root;
-            arrangedHeight = height;
-            arrangedWidth = view.geometry.nameWidth;
-        }
-
         auto rows = view.rows;
         if (!selection.length)
             selection = rows[0].key;
@@ -681,7 +620,7 @@ private struct Lifecycle
 
         assert(view.selected.key == selection, context ~ " selection");
         assert(!movement || rows == oldRows, context ~ " movement changed rows");
-        assert(!pin.length || rows.any!(r => r.key == pin), context ~ " hidden pin");
+        assert(view.state.atTop() == (roots.length == 1), context ~ " stack depth");
         if (paging)
         {
             assert(row.shownChildren.all!(i => rows.any!(r => r.node is row.parent.children[i])),
@@ -798,7 +737,7 @@ unittest // Returning to an axis restores its root stack, folded row and selecti
     assert(rows[view.current.selected].name == "Cached files");
 }
 
-unittest // Returning to an axis keeps the pin beyond the auto page and restores scroll.
+unittest // Returning to an axis restores its pages, selection and scroll.
 {
     auto model = fixture();
     auto tree = wideTree();
@@ -806,7 +745,9 @@ unittest // Returning to an axis keeps the pin beyond the auto page and restores
     ViewState view;
     view.current.bind(tree);
     auto rows = view.current.arrange(tree, 50, 43);
-    foreach (_; 0 .. rows.countUntil!(row => row.name == "item-30"))
+    auto position = rows.countUntil!(row => row.name == "item-30");
+    assert(position > 0);
+    foreach (_; 0 .. position)
         view.current.navigate(Navigate.down, rows, 50);
     rows = view.current.arrange(tree, 3, 43);
     assert(rows[view.current.selected].name == "item-30");
@@ -817,6 +758,7 @@ unittest // Returning to an axis keeps the pin beyond the auto page and restores
     assert(rows.any!(row => row.name == "item-30"));
     auto scroll = view.current.scroll;
     auto selection = rows[view.current.selected].key;
+    auto previous = rows;
     assert(scroll > 0);
 
     view.axis = Axis.files;
@@ -826,7 +768,7 @@ unittest // Returning to an axis keeps the pin beyond the auto page and restores
     view.axis = Axis.type;
     view.current.bind(tree);
     rows = view.current.arrange(tree, 3, 43);
-    assert(rows.any!(row => row.name == "item-30"));
+    assert(rows == previous);
     assert(view.current.scroll == scroll);
     assert(rows[view.current.selected].key == selection);
 }
@@ -859,13 +801,72 @@ unittest // Perspective changes resolve a shared unit by path and pin it outside
     assert(rows[view.current.selected].node is service);
 }
 
+unittest // A cached tree reveals a new selection through its folded ancestor.
+{
+    import std.algorithm : filter;
+    import std.array : array;
+
+    auto a = wideTree(true);
+    auto b = wideTree(true);
+    auto view = Navigation(b, 60, 16);
+    auto branch = b.root.children[0];
+
+    view.press(Navigate.last);
+    view.press(Navigate.enter);
+    view.selectRow((ref row) => row.node is b.root.children[3]);
+    assert(view.selected.marker == Marker.collapsed);
+    view.press(Navigate.right);
+    view.selectRow((ref row) => row.node is branch);
+    assert(view.selected.marker == Marker.collapsed);
+    view.press(Navigate.right);
+    auto shown = view.rows.filter!(row => row.parent is branch && row.node !is null).array;
+    auto target = branch.children[20];
+    assert(!shown.any!(row => row.node is target));
+    view.press(Navigate.left);
+    auto folded = view.rows;
+    assert(!folded.any!(row => row.parent is branch));
+
+    view.tree = a;
+    view.state.bind(a);
+    view.resize(60, 16);
+    assert(view.selected.key == branch.key);
+    if (view.selected.marker == Marker.collapsed)
+        view.press(Navigate.right);
+    foreach (_; 0 .. 2)
+    {
+        if (view.rows.any!(row => row.key == target.key))
+            break;
+        view.selectRow((ref row) => row.parent is a.root.children[0] && row.node is null);
+        view.press(Navigate.right);
+    }
+    view.selectRow((ref row) => row.key == target.key);
+
+    view.tree = b;
+    view.state.bind(b);
+    view.resize(60, 16);
+    assert(view.selected.node is target);
+    assert(view.rows.any!(row => row.node is branch && row.marker == Marker.expanded));
+    auto revealed = view.rows.filter!(row => row.parent is branch && row.node !is null).array;
+    assert(revealed.length == shown.length + 1);
+    assert(revealed.filter!(row => row.node !is target).array == shown);
+    assert(view.rows.filter!(row => row.node !is branch && row.parent !is branch).array
+        == folded.filter!(row => row.node !is branch).array);
+
+    view.selectRow((ref row) => row.parent is branch && row.node is null);
+    view.press(Navigate.right);
+    assert(view.selected.node is branch.children[shown.length]);
+    auto paged = view.rows.filter!(row => row.parent is branch && row.node !is null).array;
+    assert(paged.length - revealed.length == 4 * view.geometry.listHeight);
+    assert(paged.any!(row => row.node is target));
+}
+
 unittest // Accounting and grouping changes resolve shared process rows by path.
 {
     auto model = fixture();
     ViewState view;
     view.axis = Axis.processes;
     auto tree = view.tree(model);
-    view.current.bind(tree);
+    view.current.bind(tree, view.measure);
     auto rows = view.current.arrange(tree, 17, 43, view.measure);
     auto position = rows.countUntil!(row => row.name == "<not used by any process>");
     assert(position > 0);
@@ -877,7 +878,7 @@ unittest // Accounting and grouping changes resolve shared process rows by path.
     assert(view.id(model).accounting == Accounting.represented);
     auto represented = view.tree(model);
     assert(represented !is tree);
-    view.current.bind(represented);
+    view.current.bind(represented, view.measure);
     rows = view.current.arrange(represented, 17, 43, view.measure);
     assert(rows[view.current.selected].node is represented.byKey[key]);
 
@@ -885,12 +886,12 @@ unittest // Accounting and grouping changes resolve shared process rows by path.
     assert(view.id(model).grouping == Grouping.program);
     auto program = view.tree(model);
     assert(program !is represented && program.byKey[key] !is represented.byKey[key]);
-    view.current.bind(program);
+    view.current.bind(program, view.measure);
     rows = view.current.arrange(program, 17, 43, view.measure);
     assert(rows[view.current.selected].node is program.byKey[key]);
 }
 
-unittest // A missing path falls back to its deepest ancestor, despite a stale fold.
+unittest // A missing path falls back to its deepest surviving ancestor.
 {
     auto original = wideTree(true);
     auto replacement = wideTree(true);
@@ -900,18 +901,6 @@ unittest // A missing path falls back to its deepest ancestor, despite a stale f
     foreach (child; surviving.children)
         assert(replacement.byKey.remove(child.key));
     surviving.children = [];
-    auto renamed = replacement.root.children[3];
-    assert(replacement.byKey.remove(renamed.key));
-    renamed.name = "renamed item";
-    renamed.key = "\x1f" ~ renamed.name;
-    replacement.byKey[renamed.key] = renamed;
-    foreach (child; renamed.children)
-    {
-        assert(replacement.byKey.remove(child.key));
-        child.key = renamed.key ~ '\x1f' ~ child.name;
-        replacement.byKey[child.key] = child;
-    }
-
     enum height = 350;
     AxisState state;
     state.bind(original);
@@ -935,9 +924,9 @@ unittest // A missing path falls back to its deepest ancestor, despite a stale f
     assert(rows[0].node !is surviving);
     assert(rows[state.selected].node is surviving);
 
-    auto stale = rows.countUntil!(row => row.node is renamed);
-    assert(stale >= 0 && rows[stale].marker == Marker.expanded);
-    assert(rows.any!(row => row.node is renamed.children[0]));
+    auto independent = replacement.root.children[3];
+    auto index = rows.countUntil!(row => row.node is independent);
+    assert(index >= 0 && rows[index].marker == Marker.expanded);
 }
 
 unittest // RSS draws a neutral overlapping bar for a process and omits unavailable RSS.
@@ -949,7 +938,7 @@ unittest // RSS draws a neutral overlapping bar for a process and omits unavaila
     foreach (_; 0 .. 3)
         view.nextAccounting(model);
     auto tree = view.tree(model);
-    view.current.bind(tree);
+    view.current.bind(tree, view.measure);
     auto geometry = Geometry(100, 30, true, tree.types);
     auto rows = view.current.arrange(tree, geometry.listHeight, geometry.nameWidth, view.measure);
     auto screen = render(model, tree, view.current, rows, geometry, -1, view.id(model));
@@ -1012,7 +1001,7 @@ unittest // A selected process shows each accounting's value in the left panel.
 
 unittest // Changing measures pins a process that the new default page would omit.
 {
-    import ncmu.view.layout : byteMeasure, layout, rssMeasure;
+    import ncmu.view.layout : autoExpand, byteMeasure, flatten, rssMeasure;
 
     auto tree = wideTree();
     tree.hasRss = true;
@@ -1031,19 +1020,19 @@ unittest // Changing measures pins a process that the new default page would omi
     view.nextPerspective(model);
     enum height = 5;
     enum width = 43;
-    view.current.bind(view.tree(model));
+    view.current.bind(view.tree(model), view.measure);
     auto rows = view.current.arrange(tree, height, width, view.measure);
 
     foreach (newMeasure; [rssMeasure, byteMeasure])
     {
         view.current.navigate(Navigate.first, rows, height, view.measure);
         auto selected = rows[view.current.selected].node;
-        assert(!layout(tree.root, height, width, null, null, newMeasure)
-            .rows.any!(row => row.node is selected));
+        auto expansion = autoExpand(tree.root, height, width, null, newMeasure);
+        assert(!flatten(tree.root, expansion, newMeasure).rows.any!(row => row.node is selected));
 
         view.nextAccounting(model);
         assert(view.tree(model) is tree && view.measure == newMeasure);
-        view.current.bind(view.tree(model));
+        view.current.bind(view.tree(model), view.measure);
         rows = view.current.arrange(tree, height, width, view.measure);
         assert(rows[view.current.selected].node is selected);
     }
