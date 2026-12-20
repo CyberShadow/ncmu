@@ -43,3 +43,10 @@ Run the synthetic model checks with
 `python3 -IB tools/model-self-test.py` in the same NumPy environment.
 
 See [the model schema](memory-model/SCHEMA.md) for field definitions.
+
+Run the census VM tests on the configured KVM builder.
+
+```sh
+nix build --impure --no-link --print-out-paths \
+  -f tools/cache-census/tests.nix lts pinnedLatest latest
+```
