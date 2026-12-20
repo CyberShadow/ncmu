@@ -14,11 +14,15 @@ result/bin/ncmu /path/to/model.json.gz
 nix flake check
 ```
 
-Use ↑/↓ or `j`/`k` to select a row. Space toggles expansion and
-Enter opens the selected subtree. → expands a collapsed row or opens
-an expanded subtree. ← folds a row, moves to its parent, or returns
-to the previous root. Backspace always returns to the previous root.
-Use Tab to toggle the details panel, `?` for help, and `q` to quit.
+Use ↑/↓ or `j`/`k` to select a row. Space toggles expansion.
+→ or `l` expands a row or selects its first child. ← or `h` folds a
+row or selects its parent. Enter opens the selected subtree as the new
+view root. Esc, Backspace, and `q` return to the previous root and
+reselect the row you opened. At the top, `q` quits.
+Use Tab to toggle the details panel and `?` for help.
+
+Each view starts with an automatic expansion that fits the window.
+The tree keeps its expansion and scrolls as you move through longer lists.
 
 To build without Nix, install DUB, LDC 1.41 or newer (or DMD), and the
 ncursesw and zlib development libraries (for example, `libncurses-dev`
