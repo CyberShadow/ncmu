@@ -54,8 +54,33 @@ nix build --impure --no-link --print-out-paths \
 Add `--xarray` to include radix-tree node and Btrfs extent-buffer slab
 attribution. `--xa-node-budget` bounds inspected nodes across all trees,
 including walks that encounter a gap. `--top-xa` bounds the inode list
-ranked by node count. The JSON includes start and end slabinfo snapshots;
-a missing or merged cache has null counts and no coverage fraction.
+ranked by node count.
+
+The census always counts validated superblock inodes, including empty
+mappings, and groups Btrfs inodes by root ID. The top-level `slabs` section
+includes the start and end slabinfo snapshots and attribution against each
+sample. Filesystems without a custom inode allocator use `inode_cache`.
+Unrecognized custom allocators are listed by filesystem and inode count.
+A missing or merged cache has null slabinfo counts and coverage.
+
+Add `--dentries` to walk cached child dentries from each superblock root
+and report alternate roots separately. `--dentry-budget` bounds inspected
+dentries across all superblocks. The report includes the per-superblock
+LRU count across NUMA nodes and memory cgroups as a cross-check. The LRU
+only tracks reclaimable dentries, so its population differs from the tree.
+Positive Btrfs dentries use their inode's root ID, and negative dentries
+inherit the parent directory's root ID.
+
+`--top-dirs` bounds the number of paths resolved for the directory
+leaderboard. Each row counts descendants, excluding the directory itself.
+All observed aliases count as dentries. An inode contributes to the
+subtree of the first alias on its kernel alias list, provided the walk
+reaches that alias. Directory sizes use available object sizes from the
+start snapshot and can omit bytes when a cache size is unavailable.
+Nested directory rows overlap.
+
+The VMs check exact directory subtree counts, including cached misses,
+on ext4, Btrfs and a separately mounted Btrfs subvolume.
 
 The VMs check exact node geometry with dense and sparse files on
 `huge=never` tmpfs. For shadows, the fixture faults a private mapping of a
