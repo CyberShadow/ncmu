@@ -105,7 +105,7 @@ unittest // The initial 100×30 frame matches the synthetic snapshot.
     assert(screen.textAt(6, 30, 47).strip == "SHARE OF VIEW");
     assert(screen.textAt(6, 48, 56).strip == "SIZE");
     assert(screen.textAt(6, 60, 100).strip == "NAME");
-    assert(screen.textAt(8, 47, 57) == " 4.00 KiB ");
+    assert(screen.textAt(8, 47, 57) == "▏4.00 KiB ");
     assert(screen.textAt(8, 57, 100).strip == "├─  Free");
     assert(screen.textAt(9, 48, 56) == "1.95 KiB");
     foreach (x; 47 .. screen.width)
@@ -118,6 +118,64 @@ unittest // The initial 100×30 frame matches the synthetic snapshot.
     assert(screen.textAt(9, 0, 29).strip == "66.1% view · 66.1% parent");
     assert(screen.textAt(10, 0, 29).strip == "BREAKDOWN");
     assert(screen.textAt(12, 0, 29).strip == "RAM currently unused.");
+}
+
+unittest // Every heading fits even at the panel cutoff and the minimum width.
+{
+    import ncmu.model.model : Accounting, Grouping;
+
+    initLocale();
+    auto model = fixture();
+    auto tree = model.trees[TreeId("ram", Axis.type)];
+    auto state = AxisState(tree.root.key);
+    foreach (width; 60 .. 251)
+        foreach (panel; [false, true])
+            foreach (accounting; [Accounting.fair, Accounting.rss])
+            {
+                auto geometry = Geometry(width, 16, panel, tree.types);
+                auto screen = render(model, tree, state, [], geometry, -1,
+                    TreeId("ram", Axis.type, Grouping.init, accounting));
+                auto y = geometry.firstRow - 2;
+                assert(screen.textAt(y, geometry.listX, geometry.listX + geometry.barWidth).strip ==
+                    (accounting == Accounting.rss ? "MAPPED BYTES" : "SHARE OF VIEW"));
+                assert(screen.textAt(y, geometry.nameX - 9, geometry.nameX).strip == "SIZE");
+                assert(screen.textAt(y, geometry.nameX + 3, width).strip == "NAME");
+            }
+}
+
+unittest // A fully painted row retains its colours and has a visible selection marker.
+{
+    import ncmu.model.palette : ACCENT, PARENT_SPAN, TRACK;
+
+    initLocale();
+    auto model = fixture();
+    auto tree = model.trees[TreeId("ram", Axis.type)];
+    auto state = AxisState(tree.root.key);
+    auto geometry = Geometry(100, 30, false, tree.types);
+    auto rows = state.arrange(tree, geometry.listHeight, geometry.nameWidth);
+    rows[0].start = 0;
+    rows[0].end = tree.root.bytes;
+    rows[0].bytes = tree.root.bytes;
+    auto comp = rows[0].comp.dup;
+    foreach (ref amount; comp)
+        if (amount > 0)
+            amount = tree.root.bytes;
+    rows[0].comp = comp;
+    auto active = render(model, tree, state, rows, geometry);
+    state.navigate(Navigate.down, rows, geometry.listHeight);
+    auto plain = render(model, tree, state, rows, geometry);
+    auto y = geometry.firstRow;
+    foreach (x; geometry.listX .. geometry.listX + geometry.barWidth)
+    {
+        auto painted = active.at(x, y);
+        assert(painted == plain.at(x, y));
+        assert(painted.bg != TRACK && painted.bg != PARENT_SPAN);
+    }
+    auto cueX = geometry.listX + geometry.barWidth;
+    auto cue = active.at(cueX, y);
+    assert(cue.glyph == '▏' && cue.fg == ACCENT && cue.bg == ACTIVE);
+    assert(cue.fg.indexed != cue.bg.indexed && cue.fg.ansi != cue.bg.ansi);
+    assert(plain.at(cueX, y).glyph == ' ');
 }
 
 unittest // At 80×16 all selection metrics fit, with breakdown before the shortened description.
@@ -334,7 +392,6 @@ unittest // Moving the selection changes the bar backgrounds and preserves the p
     enum free = Color(103, 7);
     enum track = Color(234, 0);
     enum parentSpan = Color(239, 2);
-    enum selectedTrack = Color(237, 2);
     enum selectedParentSpan = Color(240, 0);
 
     auto freeSelected = render(model, view.tree, view.state, view.rows, view.geometry);
@@ -345,7 +402,7 @@ unittest // Moving the selection changes the bar backgrounds and preserves the p
     assert(cacheSelected.textAt(8, 30, 47) == freeSelected.textAt(8, 30, 47));
     foreach (x; 30 .. 41)
     {
-        assert(freeSelected.at(x, 8).fg == selectedTrack && freeSelected.at(x, 8).bg == free);
+        assert(freeSelected.at(x, 8).fg == track && freeSelected.at(x, 8).bg == free);
         assert(cacheSelected.at(x, 8).fg == track && cacheSelected.at(x, 8).bg == free);
     }
     assert(freeSelected.at(41, 8).fg == free && freeSelected.at(41, 8).bg == selectedParentSpan);

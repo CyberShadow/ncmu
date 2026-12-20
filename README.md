@@ -3,7 +3,8 @@
 ncmu is an interactive terminal browser for memory usage snapshots. The
 Type view groups memory into categories. Each row starts with a bar showing
 its composition and share of the current view, followed by its size and name.
-The terminal must support at least eight colours for the bars and selection.
+A marker at the right edge of the bar identifies the selected row even when
+the bar is full. The terminal must support at least eight colours.
 
 Build with Nix and run the resulting binary against a schema v2 model
 produced by the [data preparation tools](tools/README.md).

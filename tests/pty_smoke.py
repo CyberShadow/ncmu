@@ -87,6 +87,7 @@ class Terminal:
 
     def selected(self, row, name, size):
         line = self.screen.display[row]
+        assert line[47] == "▏", line
         assert line[48:56] == size, line
         assert line[57:].rstrip().endswith(name), line
         cells = self.screen.buffer[row]
@@ -304,10 +305,13 @@ def ansi_colors(binary, fixture):
         screen = terminal.screen
         edge = screen.buffer[8][41]
         assert (edge.data, edge.fg, edge.bg) == ("▎", "white", "black"), edge
-        assert screen.buffer[8][48].bg == "blue"
+        cue = screen.buffer[8][47]
+        assert (cue.data, cue.fg, cue.bg) == ("▏", "white", "blue"), cue
         terminal.key(b"j")
         edge = screen.buffer[8][41]
         assert (edge.data, edge.fg, edge.bg) == ("▎", "white", "green"), edge
+        assert screen.buffer[8][47].data == " "
+        assert screen.buffer[9][47].data == "▏"
         terminal.quit()
         sgr = re.findall(rb"\x1b\[([\d:;]+)m", terminal.output)
         assert not any(re.search(rb"(?:^|;)[34]8[;:]", code) for code in sgr), sgr

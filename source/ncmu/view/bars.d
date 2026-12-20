@@ -173,7 +173,8 @@ BarCell[] renderRuns(const(BarRun)[] runs, bool selected = false)
     if (selected)
         foreach (ref cell; cells)
         {
-            cell.fg = selectedColor(cell.fg);
+            if (cell.glyph != ' ' || !isPainted(cell.bg))
+                cell.fg = selectedColor(cell.fg);
             cell.bg = selectedColor(cell.bg);
         }
     return cells;

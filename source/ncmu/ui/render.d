@@ -14,6 +14,9 @@ import ncmu.view.format : humanSize, percent;
 import ncmu.view.layout : Marker, Row;
 import ncmu.view.state : AxisState, ViewState, accountingLabels, groupingLabels;
 
+private enum shareHeading = "SHARE OF VIEW";
+private enum rssHeading = "MAPPED BYTES";
+
 struct Geometry
 {
     private struct Swatch
@@ -35,7 +38,8 @@ struct Geometry
             return;
         if (showPanel && width >= 80)
             listX = clamp(width * 3 / 10, 28, 44);
-        barWidth = clamp((width - listX - 12) * 3 / 10, 8, 40);
+        barWidth = clamp((width - listX - 12) * 3 / 10,
+            cast(int) max(shareHeading.length, rssHeading.length), 40);
         nameX = listX + 10 + barWidth;
         int x = 1;
         int line;
@@ -136,7 +140,7 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
     int listX = geometry.listX;
     int headings = geometry.firstRow - 2;
     int sizeEnd = geometry.nameX - 1;
-    screen.put(listX, headings, geometry.barWidth, rss ? "MAPPED BYTES" : "SHARE OF VIEW", muted);
+    screen.put(listX, headings, geometry.barWidth, rss ? rssHeading : shareHeading, muted);
     screen.put(sizeEnd - 8, headings, 8, "SIZE", muted);
     screen.put(geometry.nameX + 3, headings, geometry.nameWidth - 3, "NAME", muted);
     screen.fill(listX, headings + 1, width - listX, rule);
@@ -151,7 +155,10 @@ CellBuffer render(Model model, Tree tree, ref AxisState state,
         int y = geometry.firstRow + i - state.scroll;
         bool selected = i == state.selected;
         auto style = selected ? selectedRow : Cell.init;
-        screen.fill(listX + geometry.barWidth, y, geometry.nameX - listX - geometry.barWidth, style);
+        int barCueX = listX + geometry.barWidth;
+        screen.fill(barCueX, y, geometry.nameX - barCueX, style);
+        if (selected)
+            screen.at(barCueX, y) = Cell('▏', ACCENT, ACTIVE);
         long value = rss ? row.end - row.start : row.bytes;
         size = rss && row.start < 0 ? "–" : humanSize(value);
         int sizeWidth = cast(int) size.byDchar.walkLength;
