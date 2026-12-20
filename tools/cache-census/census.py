@@ -60,12 +60,18 @@ XA_ZERO_ENTRY = (257 << 2) | 2
 
 
 class Changed(Exception):
-    pass
+    def __init__(self, reason="changed"):
+        super().__init__(reason)
+        self.reason = reason
 
 
-def require(condition):
+def require(condition, reason="changed"):
     if not condition:
-        raise Changed
+        raise Changed(reason)
+
+
+def failure(exc):
+    return "fault" if isinstance(exc, FaultError) else exc.reason
 
 
 def value(obj):
@@ -472,7 +478,7 @@ class Census:
             require(value(array.xa_head) == head)
             return dict(nodes=nodes, entries=entries, values=values)
         except (FaultError, Changed) as exc:
-            self.gap(where, "fault" if isinstance(exc, FaultError) else "changed")
+            self.gap(where, failure(exc))
             return None
         finally:
             self.xa_seconds += time.monotonic() - started
@@ -650,7 +656,7 @@ class Census:
                 yield container_of(node, "struct dentry", member)
                 previous, node = address(node.next), following
         except (FaultError, Changed) as exc:
-            self.gap(where, "fault" if isinstance(exc, FaultError) else "changed")
+            self.gap(where, failure(exc))
 
     def dentry_children(self, parent):
         if not self.dentry_remaining:
@@ -677,7 +683,7 @@ class Census:
             require(count >= 0 and value(sb.s_dentry_lru.node) == value(node))
             return count
         except (FaultError, Changed) as exc:
-            self.gap("dentry_lru", "fault" if isinstance(exc, FaultError) else "changed")
+            self.gap("dentry_lru", failure(exc))
             return None
 
     def dentry_counts(self, dentry, sb, parent, btrfs, inherited_root):
