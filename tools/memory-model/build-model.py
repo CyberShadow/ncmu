@@ -34,6 +34,11 @@ KINDS = generated(
     "Object caches (slab)", "Page tables", "Swap cache", "Unexplained",
 )
 ZSWAP = Generated("Compressed swap (zswap)")
+# The vmallocinfo callers of copy_process(), which allocates thread stacks.
+STACK_CALLERS = ("kernel_clone", "fork_idle", "create_io_thread", "vhost_task_create")
+CACHED_STACKS = Generated("cached thread stacks")
+CACHED_STACKS_NOTE = ("Stacks of exited threads, which the kernel keeps for reuse. "
+                      "Stacks in use are counted as thread stacks.")
 VMA = re.compile(
     r"^([0-9a-f]+)-([0-9a-f]+) ([^ \n]+) ([0-9a-f]+) ([0-9a-f]+):([0-9a-f]+) ([0-9]+)[ \t]*(.*)$",
     re.M,
@@ -590,14 +595,16 @@ def snapshot(directory, threshold, stats, stage):
 
     reserve = sum(map(int, re.findall(r"^\s*present\s+(\d+)", zone, re.M))) * PAGE - mem["MemTotal"]
     pcp = sum(map(int, re.findall(r"^\s*count:\s+(\d+)", zone, re.M))) * PAGE
+    # Each kernel category's RAM budget and memory.stat key. Thread stacks are
+    # vmalloc pages, so VmallocUsed includes KernelStack.
     kernel = {
-        SLAB_TYPE: ("Slab", "slab"), labels[TABLES]: ("PageTables", "pagetables"),
-        generated("Kernel", "VM guest / secondary page tables"): ("SecPageTables", "sec_pagetables"),
-        generated("Kernel", "Thread stacks"): ("KernelStack", "kernel_stack"),
-        generated("Kernel", "Per-CPU data"): ("Percpu", "percpu"),
-        VMALLOC: ("VmallocUsed", "vmalloc"),
-        generated("Kernel", "Graphics driver (GPU)"): ("GPUActive", "gpu"),
-        generated("Kernel", "Huge page pool"): ("Hugetlb", "hugetlb"),
+        SLAB_TYPE: (mem["Slab"], "slab"), labels[TABLES]: (mem["PageTables"], "pagetables"),
+        generated("Kernel", "VM guest / secondary page tables"): (mem["SecPageTables"], "sec_pagetables"),
+        generated("Kernel", "Thread stacks"): (mem["KernelStack"], "kernel_stack"),
+        generated("Kernel", "Per-CPU data"): (mem["Percpu"], "percpu"),
+        VMALLOC: (mem["VmallocUsed"] - mem["KernelStack"], "vmalloc"),
+        generated("Kernel", "Graphics driver (GPU)"): (mem["GPUActive"], "gpu"),
+        generated("Kernel", "Huge page pool"): (mem["Hugetlb"], "hugetlb"),
     }
     budgets = {FREE: mem["MemFree"], ANON: mem["AnonPages"],
                CACHE: mem["Cached"] - mem["Shmem"], SHMEM: mem["Shmem"],
@@ -608,8 +615,8 @@ def snapshot(directory, threshold, stats, stage):
         (kinds[CACHE], Generated("Block device buffers")): mem["Buffers"],
     }
     budgets[OTHER] = mem["MemTotal"] + reserve - (
-        sum(budgets.values()) + sum(extras.values()) + mem["Zswap"] + sum(mem[m] for m, _ in kernel.values()))
-    if min(*budgets.values(), *extras.values(), mem["Zswap"], *(mem[m] for m, _ in kernel.values())) < 0:
+        sum(budgets.values()) + sum(extras.values()) + mem["Zswap"] + sum(n for n, _ in kernel.values()))
+    if min(*budgets.values(), *extras.values(), mem["Zswap"], *(n for n, _ in kernel.values())) < 0:
         raise ValueError(f"Inconsistent RAM budgets: {budgets}, {extras}")
     main = {}
     cache_residual = {}
@@ -666,9 +673,9 @@ def snapshot(directory, threshold, stats, stage):
     per_process = {labels[TABLES]: "page_table_bytes", generated("Kernel", "Thread stacks"): "stack_bytes"}
     kernel_units = {}
     stats["kernel_unit_marginals"] = {}
-    for typ, (mem_key, stat_key) in kernel.items():
+    for typ, (budget, stat_key) in kernel.items():
         weights = unit_weights(groups, "memory.stat", lambda s: counters(s).get(stat_key, 0))
-        fitted, sizes = unit_marginal(weights, typ, RAM, mem[mem_key], UNOWNED)
+        fitted, sizes = unit_marginal(weights, typ, RAM, budget, UNOWNED)
         stats["kernel_unit_marginals"][typ[-1].name] = sizes
         if typ in per_process:
             fitted = by_process(fitted, per_process[typ])
@@ -681,16 +688,22 @@ def snapshot(directory, threshold, stats, stage):
     slab = {}
     for line in globals_["/proc/slabinfo"].removesuffix("\n").split("\n")[2:]:
         f = [field for field in line.split(" ") if field]
-        slab[f[0]] = int(f[5]) * int(f[14]) * PAGE
+        slab[Captured(f[0])] = int(f[5]) * int(f[14]) * PAGE
     vmalloc = Counter()
     for line in globals_["/proc/vmallocinfo"].split("\n"):
         if pages := re.search(r"(?:^| )pages=([0-9]+)(?= |$)", line):
             fields = [field for field in line.split(" ") if field]
-            vmalloc[fields[2].split("+", 1)[0]] += int(pages[1]) * PAGE
+            vmalloc[Captured(fields[2].split("+", 1)[0])] += int(pages[1]) * PAGE
+    # Stacks in use are thread stacks. The other stack areas are cached ones.
+    stacks = sum(vmalloc.pop(Captured(caller), 0) for caller in STACK_CALLERS)
+    if stacks < mem["KernelStack"]:
+        raise ValueError(f"vmallocinfo lists {stacks:,} bytes of thread stacks, "
+                         f"less than KernelStack ({mem['KernelStack']:,} bytes)")
+    vmalloc[CACHED_STACKS] = stacks - mem["KernelStack"]
     stats["kernel_details"] = {}
     for typ, detail in ((SLAB_TYPE, slab), (VMALLOC, vmalloc)):
-        rows = {((*typ, Captured(leaf)), RAM, UNKNOWN, NONE, NONE, NA): (n, n) for leaf, n in detail.items() if n}
-        fitted = fit(rows, mem[kernel[typ][0]], ((*typ, *UNKNOWN), RAM, UNKNOWN, NONE, NONE, NA))
+        rows = {((*typ, leaf), RAM, UNKNOWN, NONE, NONE, NA): (n, n) for leaf, n in detail.items() if n}
+        fitted = fit(rows, kernel[typ][0], ((*typ, *UNKNOWN), RAM, UNKNOWN, NONE, NONE, NA))
         stats["kernel_details"][typ[-1].name] = [summarize(rows), summarize(fitted)]
         main.update(fitted)
 
@@ -911,6 +924,8 @@ def encode_blocks(blocks, processes, threshold):
         if unowned := nodes[name].get((0, UNOWNED[0].name)):
             trees[name]["notes"] = {str(unowned[1]): UNOWNED_NOTE}
     type_nodes = hierarchy_paths(trees["type"])
+    if cached := type_nodes.get(display_path((*VMALLOC, CACHED_STACKS))):
+        trees["type"]["notes"] = {str(cached): CACHED_STACKS_NOTE}
     trees["type"]["hints"] = {str(type_nodes[display_path(path)]): hints for path, hints in (
         ((KINDS[CACHE], Generated("File data")), ["file", "unit"]),
         ((KINDS[CACHE], Generated("Btrfs metadata")), ["file"]),
@@ -921,7 +936,7 @@ def encode_blocks(blocks, processes, threshold):
     ) if display_path(path) in type_nodes}
     trees["type"]["kernel"] = {str(type_nodes[display_path(path)]): terms for path, terms in (
         (SLAB_TYPE, "meminfo Slab; /proc/slabinfo"),
-        (VMALLOC, "meminfo VmallocUsed; /proc/vmallocinfo"),
+        (VMALLOC, "meminfo VmallocUsed less KernelStack; /proc/vmallocinfo"),
     ) if display_path(path) in type_nodes}
     return dimensions, encoded
 

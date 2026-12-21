@@ -37,7 +37,8 @@ names to UTF-8 with surrogateescape when reading the source JSON.
 
 The commands use sudo to read the private root-owned capture and census.
 Page tables and thread stacks are attributed to processes from each
-`/proc/PID/status`. Other kernel memory has no owning process. See
+`/proc/PID/status`. Other kernel memory has no owning process. Thread stacks
+are left out of vmalloc areas, which meminfo counts them in as well. See
 [the schema](memory-model/SCHEMA.md#kernel-memory-and-processes).
 
 The builder emits schema-v3 factors and prunes small file, PID and vmalloc-caller values at

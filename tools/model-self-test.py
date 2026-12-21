@@ -48,7 +48,7 @@ def write_words(directory, name, words):
         stream.write(struct.pack(f"<{len(words)}Q", *words))
 
 
-def synthetic_capture(directory, meminfo=(), cgroups=None, status=(), present=13):
+def synthetic_capture(directory, meminfo=(), cgroups=None, status=(), present=13, vmallocinfo=""):
     # Four anonymous pages (one shared), five unmapped file pages and four
     # free PFNs. The meminfo budget includes a slab allocation and boot reserve.
     mem = dict(MemTotal=48, MemFree=4, AnonPages=16, Cached=20, Slab=8,
@@ -63,7 +63,7 @@ def synthetic_capture(directory, meminfo=(), cgroups=None, status=(), present=13
         "/proc/slabinfo": "slabinfo - version: 2.1\n# name\n"
                           "dentry 1 1 64 64 1 : tunables 0 0 0 : slabdata 1 1 0\n"
                           "inode_cache 1 1 128 32 1 : tunables 0 0 0 : slabdata 1 1 0\n",
-        "/proc/vmallocinfo": "",
+        "/proc/vmallocinfo": vmallocinfo,
     }
     write_capture(directory, "global", [dict(path=path, text=data) for path, data in globals_.items()])
     write_capture(directory, "cgroups",
@@ -102,6 +102,10 @@ def synthetic_capture(directory, meminfo=(), cgroups=None, status=(), present=13
     write_words(directory, "kpageflags", [1 << 10] + [1 << 12] * 4 + [1 << 5] * 5 + [1 << 10] * 3)
     write_words(directory, "kpagecount", [0, 1, 1, 1, 2] + [0] * 8)
     write_words(directory, "kpagecgroup", [1] * 13)
+
+
+def vmalloc_areas(*areas):
+    return "".join(f"0x1000-0x2000    4096 {caller}+0x0/0x1 pages={pages} vmalloc\n" for caller, pages in areas)
 
 
 def build(directory, threshold):
@@ -541,7 +545,9 @@ class CaptureTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             directory = Path(temporary)
             synthetic_capture(
-                directory, meminfo=dict(MemTotal=200, AnonPages=8, PageTables=12, KernelStack=64, Percpu=4),
+                directory, meminfo=dict(MemTotal=200, AnonPages=8, PageTables=12, KernelStack=64, Percpu=4,
+                                        VmallocUsed=64),
+                vmallocinfo=vmalloc_areas(("kernel_clone", 4)) * 4,
                 cgroups=[group("/", 1, 12, 64), group("/a", 2, 8, 48),
                          dict(path="/a/no-controller", inode=3, files={})],
                 # PID 10 claims more page tables than the root unit holds.
@@ -568,6 +574,27 @@ class CaptureTests(unittest.TestCase):
         for tree in hierarchies(model)["process"]:
             node = tree["name"].index("<not owned by a process>")
             self.assertIn("no owning process", tree["notes"][str(node)])
+
+    def test_thread_stacks_are_not_counted_again_as_vmalloc(self):
+        # Three stacks are in use, one is cached, and vmalloc has one other area.
+        areas = vmalloc_areas(("kernel_clone", 4), ("kernel_clone", 4), ("fork_idle", 4),
+                              ("vhost_task_create", 4), ("execmem_alloc", 2))
+        meminfo = dict(MemTotal=200, KernelStack=48, VmallocUsed=72)
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            synthetic_capture(directory, meminfo=meminfo, vmallocinfo=areas, present=50)
+            model = build(directory, 0)
+            synthetic_capture(directory, meminfo=meminfo | dict(KernelStack=68), vmallocinfo=areas, present=50)
+            with self.assertRaisesRegex(ValueError, "less than KernelStack"):
+                build(directory, 0)
+        vmalloc = blocks(model)["vmalloc"]
+        self.assertEqual({path[-1]: fair // 1024 for (path,), (fair, _) in
+                          named_rows(model, vmalloc["factors"][1]).items()},
+                         {"cached thread stacks": 16, "execmem_alloc": 8})
+        self.assertEqual(vmalloc["totals"], [24 * 1024] * 2)
+        tree, = hierarchies(model)["type"]
+        node = tree["name"].index("cached thread stacks")
+        self.assertIn("exited threads", tree["notes"][str(node)])
 
     def test_each_factor_sums_to_block_totals(self):
         self.assertEqual(set(blocks(self.model)),

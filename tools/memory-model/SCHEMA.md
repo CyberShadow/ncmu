@@ -108,6 +108,15 @@ with a `memory.stat`. Each cgroup's existing page-table and stack budget is
 split among its processes, scaled down where their claims exceed it, and
 the rest goes to `<unknown>`. Type and Unit totals do not change.
 
+Each RAM byte lands in one category. x86-64 thread stacks are vmalloc
+pages, so meminfo counts them in both `VmallocUsed` and `KernelStack`. The
+builder keeps `KernelStack` as Thread stacks and takes it out of the vmalloc
+budget. The vmallocinfo areas of the `copy_process` callers are stacks:
+what they hold beyond `KernelStack` is the kernel's cache of exited threads'
+stacks, shown as `cached thread stacks` under vmalloc areas. The other
+vmallocinfo callers, such as BPF programs and maps, module text and driver
+buffers, are not counted by another meminfo counter.
+
 All other kernel memory (slab, vmalloc, per-CPU data, secondary page
 tables, GPU memory and huge pages) takes the Process value
 `<not owned by a process>`, with role `outside` and a note saying why.
