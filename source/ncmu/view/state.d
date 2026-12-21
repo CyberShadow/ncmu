@@ -1,7 +1,7 @@
 /// Each node remembers its page per split.
 module ncmu.view.state;
 
-import std.algorithm : clamp, endsWith, max, min, reverse, startsWith;
+import std.algorithm : canFind, clamp, count, endsWith, find, max, min, reverse, startsWith;
 import ncmu.model.engine : Engine, Node;
 import ncmu.model.model : Accounting, HierarchyId, Model, Role, displayText;
 import ncmu.view.layout : Expansion, LayoutContext, Marker, Row, autoExpand, flatten, moreSuffix;
@@ -35,6 +35,9 @@ string lowerLabel(string label)
 immutable string[Accounting.max + 1] accountingLabels = ["fair share", "represented"];
 struct ViewState
 {
+    // The rows an opened row's subtree gets even when the list already fills the window.
+    private enum minimumSubtreeRows = 6;
+
     private struct ExpansionKey
     {
         Accounting accounting;
@@ -49,6 +52,8 @@ struct ViewState
     private string[] roots;
     private string selection;
     private bool revealSelection;
+    private bool revealSubtree;
+    private int nameWidth;
     private int index;
     private HierarchyId[string] splits;
     private HierarchyId[7] buttons;
@@ -169,10 +174,27 @@ struct ViewState
             else
                 expansions[key].discardSubtree(node.key);
         }
-        expansions.require(expansionKey, Expansion.init).showPrefix(node, 4 * height, context);
+        fill(node, height);
         if (selection.startsWith(prefix))
             selection = node.key;
         return true;
+    }
+
+    // Open a row of the current page and expand its subtree, largest first,
+    // into the rows that the rest of the list leaves free.
+    private void fill(Node node, uint height)
+    {
+        auto bound = context();
+        auto expansion = &expansions.require(expansionKey, Expansion.init);
+        expansion.discardSubtree(node.key);
+        auto rows = flatten(root(), *expansion, bound).rows;
+        auto prefix = node.key ~ '\x1f';
+        // The row itself counts among the others.
+        auto others = cast(uint) rows.count!(row => !row.key.startsWith(prefix));
+        auto free = max(height, others + minimumSubtreeRows) - others;
+        auto depth = rows.find!(row => row.node is node)[0].depth;
+        expansion.adopt(autoExpand(node, free + 1, nameWidth - 2 * depth, bound));
+        revealSubtree = true;
     }
 
     // Exhausted dimensions cannot split a node. A lone outside group means
@@ -265,6 +287,7 @@ struct ViewState
         else if (pin !is null)
             expansion.reveal(viewRoot, pin);
         revealSelection = false;
+        this.nameWidth = nameWidth;
         auto layout = flatten(viewRoot, *expansion, bound);
         int position;
         if (auto match = selection in layout.visible)
@@ -277,6 +300,15 @@ struct ViewState
                     break;
                 }
         select(layout.rows, position, height);
+        if (revealSubtree)
+        {
+            // Scroll the new rows into view, as far as the opened row allows.
+            auto last = index;
+            while (last + 1 < layout.rows.length && layout.rows[last + 1].depth > layout.rows[index].depth)
+                ++last;
+            scroll = max(scroll, min(last - cast(int) height + 1, index));
+            revealSubtree = false;
+        }
         return layout.rows;
     }
 
@@ -347,7 +379,8 @@ struct ViewState
                 {
                     if (row.marker == Marker.collapsed)
                     {
-                        expansions[expansionKey].showPrefix(node, 4 * height, context);
+                        if (!expansions[expansionKey].reopen(node, effectiveSplit(node)))
+                            fill(node, height);
                         return true;
                     }
                     if (action == Navigate.toggle)
@@ -661,3 +694,45 @@ unittest // Opening a paging row selects the first newly shown file.
     assert(view.state.root().name == "documents");
 }
 
+
+unittest // A re-split or newly opened row expands into the free rows, leaving other rows as they were.
+{
+    import std.algorithm : any, filter, map;
+    import std.array : array;
+
+    auto view = TestView.fixture();
+    auto root = view.state.root();
+    view.split(view.select("Kernel"), HierarchyId.unit);
+    auto cache = view.select("Cached files");
+    auto others = view.rows.map!(row => row.key)
+        .filter!(key => !key.startsWith(cache.key ~ '\x1f')).array;
+    view.split(cache, HierarchyId.unit);
+    auto user = view.rows.find!(row => row.name == "user.slice" && row.parent is cache)[0];
+    assert(user.marker == Marker.expanded);
+    auto current = view.rows.map!(row => row.key).array;
+    foreach (key; others)
+        assert(current.canFind(key), key);
+}
+
+unittest // Opening a row on a full screen still gives its subtree a few rows, in view.
+{
+    import std.algorithm : count;
+
+    auto view = TestView.fixture();
+    view.split(view.state.root(), HierarchyId.unit);
+    auto user = view.select("user.slice");
+    view.split(user, HierarchyId.file);
+    auto mount = view.select("/");
+    view.press(Navigate.right);
+    auto documents = view.select("documents");
+    view.state.expansions[view.state.expansionKey].discardSubtree(documents.key);
+    view.arrange();
+    assert(view.rows[view.state.selected].marker == Marker.collapsed);
+    enum height = 4;
+    view.rows = view.state.arrange(height, TestView.width);
+    assert(view.rows.length > height);
+    assert(view.state.navigate(Navigate.right, view.rows, height));
+    view.rows = view.state.arrange(height, TestView.width);
+    assert(view.rows.count!(row => row.parent is documents) == ViewState.minimumSubtreeRows);
+    assert(view.state.selected == view.state.scroll);
+}

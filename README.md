@@ -54,7 +54,11 @@ split and cannot assign the bytes to a single group. The row preserves those
 bytes in the total.
 
 Each view starts with an automatic expansion that fits the window.
-The tree keeps its expansion and scrolls as you move through longer lists.
+Splitting a row or opening it for the first time expands its subtree the
+same way, largest rows first, into the space the other rows leave, with a
+few rows at least. Other rows stay as they are. A row you fold reopens as
+you left it. The tree keeps its expansion and scrolls as you move through
+longer lists.
 
 To build without Nix, install DUB, LDC 1.41 or newer (or DMD), and the
 ncursesw and zlib development libraries (for example, `libncurses-dev`

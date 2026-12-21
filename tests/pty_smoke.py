@@ -274,7 +274,9 @@ def split_cycling(binary, fixture):
             row, line = terminal.tree_row("Cached files")
             assert line.rstrip().endswith(f"Cached files ▸ by {dimension}"), screen.display
             assert line[47] == "▏", screen.display
+        # The new split opens past its own rows into the free space.
         terminal.tree_row("user.slice")
+        terminal.tree_row("<direct>")
         terminal.quit()
 
 

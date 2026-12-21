@@ -61,6 +61,23 @@ struct Expansion
         entries[EntryKey(node.key, split)].open = false;
     }
 
+    /// Open a row that has been open before, keeping what it showed.
+    bool reopen(Node node, int split)
+    {
+        auto entry = EntryKey(node.key, split) in entries;
+        if (entry is null)
+            return false;
+        entry.open = true;
+        return true;
+    }
+
+    /// Take over the state of the rows that `other` has opened.
+    void adopt(Expansion other)
+    {
+        foreach (key, entry; other.entries)
+            entries[key] = entry;
+    }
+
     void showPrefix(Node node, size_t limit, LayoutContext context)
     {
         import std.algorithm : min;
