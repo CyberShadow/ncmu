@@ -90,6 +90,40 @@ def print_xarray(report):
           f"({xa['nodes_per_second']:,.0f} nodes/s)", file=sys.stderr)
 
 
+def print_folios(report):
+    folios = report["folios"]
+    page_size = report["page_size"]
+    names = folios["cgroups"]
+
+    def label(cgroup):
+        if cgroup is None:
+            return "<unresolved>"
+        return display(names[str(cgroup)]) if cgroup else "<uncharged>"
+
+    states = Counter()
+    cgroups = Counter()
+    for cgroup, state, mapped, unmapped in folios["totals"]:
+        states[folios["states"][state]] += mapped + unmapped
+        cgroups[cgroup] += mapped + unmapped
+    for name in folios["states"]:
+        print(f"Page cache {name}: {states[name] * page_size / 2**20:,.1f} MiB")
+    for cgroup, pages in cgroups.most_common(10):
+        print(f"Page cache cgroup {label(cgroup)}: {pages * page_size / 2**20:,.1f} MiB")
+    metadata = Counter()
+    for row in (*folios["inodes"], *folios["small"]):
+        if row["kind"] == "btrfs_metadata":
+            for cgroup, _, mapped, unmapped in row["rows"]:
+                metadata[cgroup] += mapped + unmapped
+    for cgroup, pages in metadata.most_common(10):
+        print(f"Btrfs metadata cgroup {label(cgroup)}: {pages * page_size / 2**20:,.1f} MiB")
+    listed = sum(row["pages"] for row in folios["inodes"])
+    print(f"Page cache listed for {len(folios['inodes']):,} inodes: "
+          f"{listed * page_size / 2**20:,.1f} of {folios['pages'] * page_size / 2**20:,.1f} MiB, "
+          f"{folios['unmatched']['pages'] * page_size / 2**20:,.1f} MiB unmatched")
+    print(f"Scanned {folios['pfns_scanned']:,} struct pages in {folios['scan_seconds']:.3f}s",
+          file=sys.stderr)
+
+
 def print_summary(report):
     for key, row in report["coverage"].items():
         print(f"{key:7} {row['inode_bytes'] / 2**30:9.3f} GiB inode-backed, "
@@ -103,6 +137,8 @@ def print_summary(report):
         if sb["kind"] == "internal_shmem":
             for origin, pages in sb["internal_shmem_pages"].items():
                 print(f"Internal shmem {origin}: {pages * report['page_size'] / 2**20:.1f} MiB")
+    if "folios" in report:
+        print_folios(report)
     if "slabs" in report:
         print_slabs(report)
     if "dentries" in report:

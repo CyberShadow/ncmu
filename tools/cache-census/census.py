@@ -66,6 +66,13 @@ DENTRY_COUNTS = ("positive", "negative", "inodes", "cursors")
 DentryState = namedtuple("DentryState", "dentry sb parent anchor seq inode")
 PATH_DEPTH = 4096
 XA_ZERO_ENTRY = (257 << 2) | 2
+MEMCG_DATA_OBJEXTS = 1 << 0
+MEMCG_DATA_KMEM = 1 << 1
+# Slab-only flags extend above these two bits on some kernels. Every charge
+# target is at least 8-byte aligned.
+MEMCG_DATA_FLAGS = 7
+CSS_ONLINE = 1 << 1
+CGROUP_DEPTH = 256
 
 
 class Changed(Exception):
@@ -119,7 +126,20 @@ def read_proc(name):
 
 def meminfo():
     info = dict(re.findall(r"^(\w+):\s+(\d+) kB$", read_proc("meminfo"), re.M))
-    return {key: int(info[key]) * 1024 for key in ("MemTotal", "Cached", "Shmem", "Buffers")}
+    return {key: int(info[key]) * 1024 for key in
+            ("MemTotal", "Cached", "Shmem", "Buffers", "Dirty", "Writeback")}
+
+
+def system_ram(page_size):
+    """Return sorted, disjoint [start, end) PFN ranges of System RAM."""
+    ranges = []
+    for low, high in re.findall(r"^\s*([0-9a-f]+)-([0-9a-f]+) : System RAM$", read_proc("iomem"), re.M):
+        start, end = -(-int(low, 16) // page_size), (int(high, 16) + 1) // page_size
+        if start < end:
+            require(not ranges or ranges[-1][1] <= start)
+            ranges.append((start, end))
+    require(ranges, "no_system_ram")
+    return ranges
 
 
 def slabinfo():
@@ -219,6 +239,10 @@ def xa_is_node(entry):
     return entry > 4096 and entry & 3 == 2
 
 
+def timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
 def unescape(field):
     return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), field)
 
@@ -234,7 +258,7 @@ def mountinfo():
 
 
 class Census:
-    def __init__(self, xa_budget, dentry_budget, top_dirs):
+    def __init__(self, xa_budget, dentry_budget, top_dirs, folio_min_bytes):
         self.gaps = Counter()
         self.visited = 0
         self.skipped = 0
@@ -289,6 +313,8 @@ class Census:
                 # Non-NUMA builds use a constant one instead of the symbol.
                 self.lru_nodes = 1
             require(0 < self.lru_nodes <= 65536)
+        self.folio_min_bytes = folio_min_bytes
+        self.contexts = {}
         self.btrfs_loaded = False
         self.shm = value(self.global_("shm_mnt", "struct vfsmount *").mnt_sb)
         self.bdev = value(self.global_("blockdev_superblock", "struct super_block *"))
@@ -553,14 +579,14 @@ class Census:
             return "shmem_inode_cache"
         return INODE_CACHES.get(fs)
 
-    def read_inode(self, inode, sb, tree, kind):
+    def read_inode(self, inode, sb, tree, kind, *, walk=True):
         require(value(inode.i_sb) == sb)
         mapping = inode.i_data
         pages = value(mapping.nrpages)
         require(pages <= self.max_pages)
         ino, generation = value(inode.i_ino), value(inode.i_generation)
         xa = None
-        if self.xa_budget is not None and self.xa_remaining:
+        if walk and self.xa_budget is not None and self.xa_remaining:
             limit = min(1_000_000, 4096 + pages * self.xa_levels)
             xa = self.walk_xarray(mapping.i_pages, limit, "inode_xarray", nodes_only=True)
         if pages or xa is not None:
@@ -647,6 +673,10 @@ class Census:
                     counts["btrfs_roots"][row["btrfs_root"]] += xa["nodes"]
                 self.keep_top(self.xa_best, top_xa, xa["nodes"], inode, key, roots,
                               dict(row, **xa))
+            if self.folio_min_bytes is not None:
+                rows = self.folio_index.pop(address(inode.i_data), None)
+                if rows is not None:
+                    self.add_folios(inode, key, roots, row, rows)
             if row["pages"]:
                 report["pages"] += row["pages"]
                 if row["kind"] == "btrfs_metadata":
@@ -664,9 +694,214 @@ class Census:
                 print(f"{self.visited:,} inodes visited in {now - self.started:.1f}s{nodes}",
                       file=sys.stderr, flush=True)
                 self.progress = now
+        self.contexts[key] = (tree, kind, roots, report)
         if self.dentry_budget is not None:
             self.visit_dentries(sb, roots, report)
         return report
+
+    def scan_folios(self):
+        """Copy the struct page array and reduce it to page-cache rows.
+
+        Every cache folio names its mapping, so grouping the array by mapping
+        gives the same bytes as walking each inode's XArray. One sequential
+        copy also observes all charges and states within seconds.
+        """
+        folios = runpy.run_path(os.path.join(os.path.dirname(__file__), "folios.py"))
+        self.states = folios["STATES"]
+        chunk, reduce_pages = folios["CHUNK_PAGES"], folios["reduce_pages"]
+        page, folio = self.prog.type("struct page"), self.prog.type("struct folio")
+
+        def offset(type_, name):
+            bits = type_.member(name).bit_offset
+            require(bits % 8 == 0)
+            return bits // 8
+
+        compound = "compound_info" if page.has_member("compound_info") else "compound_head"
+        flag = {entry.name: entry.value for entry in self.prog.type("enum pageflags").enumerators}
+        layout = folios["Layout"](
+            size=page.size, flags=offset(page, "flags"), compound=offset(page, compound),
+            mapping=offset(page, "mapping"), mapcount=offset(page, "_mapcount"),
+            memcg=offset(page, "memcg_data"), large_order=offset(folio, "_flags_1"),
+            large_mapcount=offset(folio, "_large_mapcount"),
+            entire_mapcount=offset(folio, "_entire_mapcount"),
+            head=flag["PG_head"], dirty=flag["PG_dirty"], writeback=flag["PG_writeback"])
+        require(page.size % 8 == 0)
+        vmemmap = value(self.global_("vmemmap_base", "unsigned long"))
+        rows = folios["Accumulator"]()
+        scanned = torn = 0
+        before, started_at, started = meminfo(), timestamp(), time.monotonic()
+        ranges = system_ram(self.page_size)
+        for low, high in ranges:
+            while low < high:
+                end = min(high, (low // chunk + 1) * chunk)
+                try:
+                    raw = self.prog.read(vmemmap + low * page.size, (end - low) * page.size)
+                except FaultError:
+                    self.gap("folio_scan", "fault")
+                else:
+                    part, damaged = reduce_pages(raw, layout, low)
+                    rows.add(part)
+                    scanned += end - low
+                    torn += damaged
+                low = end
+        rows, uncharged = folios["cached"](rows.result())
+        if not rows.pages.size:
+            raise RuntimeError("No charged page cache. Is the memory cgroup controller disabled?")
+        seconds = time.monotonic() - started
+        if torn:
+            self.gaps["folio_scan.torn"] += torn
+        self.folio_report = dict(
+            started_at=started_at, finished_at=timestamp(), scan_seconds=seconds,
+            meminfo_bytes=[before, meminfo()], pfns=sum(high - low for low, high in ranges),
+            pfns_scanned=scanned, min_bytes=self.folio_min_bytes, states=self.states,
+            uncharged_pages=uncharged, dirty_and_writeback_pages=int(rows.both.sum()))
+        charges = self.resolve_charges(rows)
+        # Distinct charge words can name one cgroup: 7.1 and later use one
+        # objcg per node, and offline cgroups resolve to an online ancestor.
+        columns = [column.tolist() for column in (rows.mapping, rows.charge, rows.state,
+                                                  rows.pages, rows.mapped)]
+        self.folio_index = {}
+        self.folio_total = Counter()
+        for mapping, charge, state, pages, mapped in zip(*columns, strict=True):
+            tally = self.folio_index.setdefault(mapping, Counter())
+            for target in (tally, self.folio_total):
+                target[charges[charge], state, True] += mapped
+                target[charges[charge], state, False] += pages - mapped
+        self.folio_best = []
+        self.folio_small = {}
+        print(f"Scanned {scanned:,} struct pages in {seconds:.1f}s, "
+              f"{len(self.folio_index):,} mappings", file=sys.stderr, flush=True)
+
+    def resolve_charges(self, rows):
+        """Map each charge word to the cgroup inode number kpagecgroup reports."""
+        words = Counter()
+        for charge, pages in zip(rows.charge.tolist(), rows.pages.tolist(), strict=True):
+            words[charge] += pages
+        # 7.1 charges LRU folios to an objcg, so that reparenting its memcg
+        # moves them. The same series introduced obj_cgroup.is_root. Earlier
+        # kernels store the memcg, except in kmem folios.
+        self.lru_objcg = self.prog.type("struct obj_cgroup").has_member("is_root")
+        self.memcg_ss = self.symbol("memory_cgrp_subsys")
+        self.cgroups = {}
+        flags = Counter(slab_objexts_pages=0, kmem_pages=0, offline_pages=0)
+        charges = {}
+        for charge, pages in words.items():
+            if charge & MEMCG_DATA_OBJEXTS:
+                # An objexts vector carries no charge. kpagecgroup reports zero.
+                flags["slab_objexts_pages"] += pages
+                charges[charge] = 0
+                continue
+            if charge & MEMCG_DATA_KMEM:
+                flags["kmem_pages"] += pages
+            pointer = charge & ~MEMCG_DATA_FLAGS
+            try:
+                charges[charge], offline = self.resolve_charge(
+                    pointer, self.lru_objcg or bool(charge & MEMCG_DATA_KMEM))
+                flags["offline_pages"] += pages * offline
+            except (FaultError, Changed) as exc:
+                self.gap("folio_cgroup", failure(exc))
+                charges[charge] = None
+        self.folio_report.update(flags, charge_words=len(words),
+                                 charge_type="obj_cgroup" if self.lru_objcg else "mem_cgroup")
+        return charges
+
+    def resolve_charge(self, pointer, is_objcg):
+        """Follow page_cgroup_ino(), including its walk to an online ancestor."""
+        if is_objcg:
+            pointer = value(Object(self.prog, "struct obj_cgroup *", value=pointer).memcg)
+            require(pointer)
+        css = Object(self.prog, "struct mem_cgroup *", value=pointer).css
+        offline = False
+        for _ in range(CGROUP_DEPTH):
+            require(value(css.ss) == self.memcg_ss)
+            if value(css.flags) & CSS_ONLINE:
+                break
+            offline = True
+            parent = css.parent.read_()
+            require(value(parent))
+            css = parent[0]
+        else:
+            raise Changed("limit")
+        node = css.cgroup.kn.read_()
+        ident = value(node.id)
+        require(ident)
+        if ident not in self.cgroups:
+            self.cgroups[ident] = self.cgroup_path(node)
+        return ident, offline
+
+    def cgroup_path(self, node):
+        parent = "__parent" if node.type_.type.has_member("__parent") else "parent"
+        parts = []
+        for _ in range(CGROUP_DEPTH):
+            above = node.member_(parent).read_()
+            if not value(above):
+                return "/" + "/".join(reversed(parts))
+            name = self.prog.read_c_string(value(node.name), max_size=256)
+            require(0 < len(name) < 256 and b"/" not in name)
+            parts.append(os.fsdecode(name))
+            node = above
+        raise Changed("limit")
+
+    def add_folios(self, inode, sb, roots, row, tally):
+        """Keep a large inode with its path and sum small ones by owner."""
+        if row["kind"] == "internal_shmem" and "shmem_origin" not in row:
+            row["shmem_origin"] = self.shmem_origin(inode)
+        pages = sum(tally.values())
+        if pages * self.page_size >= self.folio_min_bytes:
+            item = dict(row, nrpages=row["pages"], pages=pages, rows=self.folio_rows(tally))
+            self.folio_best.append((inode, sb, roots, item))
+            return
+        key = row["superblock"], row["btrfs_root"], row["kind"], row.get("shmem_origin")
+        small = self.folio_small.setdefault(key, dict(inodes=0, nrpages=0, tally=Counter()))
+        small["inodes"] += 1
+        small["nrpages"] += row["pages"]
+        small["tally"].update(tally)
+
+    @staticmethod
+    def folio_rows(tally):
+        """Encode as [cgroup, state index, mapped pages, unmapped pages]."""
+        keys = sorted({key[:2] for key in tally}, key=lambda key: (key[0] is None, key))
+        return [[cgroup, state, tally[cgroup, state, True], tally[cgroup, state, False]]
+                for cgroup, state in keys]
+
+    def finish_folios(self):
+        """Attribute mappings the inode lists missed, then resolve paths."""
+        unmatched = Counter()
+        mappings = recovered = 0
+        for mapping, tally in self.folio_index.items():
+            try:
+                # Deleted since the scan, or behind a break in an inode list.
+                # Freed inodes usually keep their identity until reuse.
+                inode = Object(self.prog, "struct address_space *", value=mapping).host.read_()
+                require(value(inode) and address(inode.i_data) == mapping)
+                sb = value(inode.i_sb)
+                require(sb in self.contexts)
+                tree, kind, roots, report = self.contexts[sb]
+                row, _ = self.read_inode(inode, sb, tree, kind, walk=False)
+                row["superblock"] = report["superblock"]
+                self.add_folios(inode, sb, roots, row, tally)
+                recovered += 1
+            except (FaultError, Changed):
+                unmatched.update(tally)
+                mappings += 1
+        inodes = []
+        for inode, sb, roots, row in sorted(self.folio_best, key=lambda item: -item[-1]["pages"]):
+            self.resolve_path(inode, sb, roots, row)
+            inodes.append(row)
+        small = [dict(zip(("superblock", "btrfs_root", "kind", "shmem_origin"), key, strict=True),
+                      inodes=group["inodes"], nrpages=group["nrpages"],
+                      pages=sum(group["tally"].values()), rows=self.folio_rows(group["tally"]))
+                 for key, group in self.folio_small.items()]
+        small.sort(key=lambda row: -row["pages"])
+        report = self.folio_report
+        report.update(
+            cgroups={str(ident): path for ident, path in sorted(self.cgroups.items())},
+            pages=sum(self.folio_total.values()), totals=self.folio_rows(self.folio_total),
+            inodes=inodes, small=small, recovered_inodes=recovered,
+            unmatched=dict(mappings=mappings, pages=sum(unmatched.values()),
+                           rows=self.folio_rows(unmatched)))
+        attributed = sum(row["pages"] for row in (*inodes, *small, report["unmatched"]))
+        assert attributed == report["pages"], (attributed, report["pages"])
 
     def hlist(self, head, member, where, *, bitlock=False):
         try:
@@ -946,19 +1181,22 @@ class Census:
     def resolve_top(self, best):
         top_rows = []
         for _, _, inode, sb, roots, row in sorted(best, reverse=True):
-            try:
-                require(value(inode.i_sb) == sb and value(inode.i_ino) == row["inode"]
-                        and value(inode.i_generation) == row["generation"])
-                status, path = self.path(inode, sb, roots, row)
-                require(value(inode.i_sb) == sb and value(inode.i_ino) == row["inode"]
-                        and value(inode.i_generation) == row["generation"])
-            except (FaultError, Changed) as exc:
-                status, path = ("fault" if isinstance(exc, FaultError) else "changed"), None
-                self.gap("path", status)
-            row.update(path_status=status, path=path)
+            self.resolve_path(inode, sb, roots, row)
             top_rows.append(row)
 
         return top_rows
+
+    def resolve_path(self, inode, sb, roots, row):
+        try:
+            require(value(inode.i_sb) == sb and value(inode.i_ino) == row["inode"]
+                    and value(inode.i_generation) == row["generation"])
+            status, path = self.path(inode, sb, roots, row)
+            require(value(inode.i_sb) == sb and value(inode.i_ino) == row["inode"]
+                    and value(inode.i_generation) == row["generation"])
+        except (FaultError, Changed) as exc:
+            status, path = ("fault" if isinstance(exc, FaultError) else "changed"), None
+            self.gap("path", status)
+        row.update(path_status=status, path=path)
 
     def xarray_report(self):
         started = time.monotonic()
@@ -989,6 +1227,9 @@ class Census:
     def run(self, top, top_xa):
         self.supers = []
         best = []
+        if self.folio_min_bytes is not None:
+            print("Scanning the struct page array", file=sys.stderr, flush=True)
+            self.scan_folios()
         print("Walking superblocks and inode lists", file=sys.stderr, flush=True)
         for node in self.list(self.global_("super_blocks", "struct list_head"),
                               self.super_limit, "superblocks"):
@@ -997,6 +1238,8 @@ class Census:
                 self.supers.append(self.visit_super(sb, best, top, top_xa))
             except (FaultError, Changed) as exc:
                 self.gap("superblock", "fault" if isinstance(exc, FaultError) else "changed")
+        if self.folio_min_bytes is not None:
+            self.finish_folios()
         top_rows = self.resolve_top(best)
         xarray = self.xarray_report() if self.xa_budget is not None else None
         dentries = self.dentry_report() if self.dentry_budget is not None else None
@@ -1035,6 +1278,8 @@ class Census:
             report["dentries"] = dentries
         if xarray is not None:
             report["xarray"] = xarray
+        if self.folio_min_bytes is not None:
+            report["folios"] = self.folio_report
         return report
 
 
@@ -1052,7 +1297,13 @@ def main():
                         help="maximum number of dentries inspected (default: %(default)s)")
     parser.add_argument("--top-dirs", type=int, default=200,
                         help="maximum number of directory paths to resolve (default: %(default)s)")
+    parser.add_argument("--folios", action="store_true",
+                        help="attribute cached pages by inode, cgroup and state")
+    parser.add_argument("--folio-min-bytes", type=int, default=1024**2,
+                        help="list inodes with at least this much cache (default: %(default)s)")
     args = parser.parse_args()
+    if args.folio_min_bytes < 1:
+        parser.error("--folio-min-bytes must be positive")
     if args.dentry_budget < 1:
         parser.error("--dentry-budget must be positive")
     if not 1 <= args.top_dirs <= 100_000:
@@ -1068,10 +1319,13 @@ def main():
     os.environ.pop("DRGN_PLUGINS", None)
     os.environ["DRGN_DISABLE_PLUGINS"] = "*"
     os.setpriority(os.PRIO_PROCESS, 0, 19)
-    captured_at = datetime.now(timezone.utc).isoformat()
+    captured_at = timestamp()
     budget = args.xa_node_budget if args.xarray else None
     dentry_budget = args.dentry_budget if args.dentries else None
-    report = Census(budget, dentry_budget, args.top_dirs).run(args.top, args.top_xa)
+    folio_min_bytes = args.folio_min_bytes if args.folios else None
+    # NumPy only sums and sorts here. Extra BLAS threads would sit idle.
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    report = Census(budget, dentry_budget, args.top_dirs, folio_min_bytes).run(args.top, args.top_xa)
     report["captured_at"] = captured_at
     with os.fdopen(os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),
                    "w", encoding="utf-8") as stream:
