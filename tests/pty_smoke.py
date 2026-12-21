@@ -228,7 +228,7 @@ def navigation(binary, fixture):
         terminal.key(b"?")
         assert screen.display[0].strip() == "ncmu Help"
         help_text = " ".join(" ".join(screen.display).split())
-        for control in ("1–7 Split", "a Toggle fair share", "c Cycle colouring"):
+        for control in ("* Fold everything else", "1–7 Split", "a Toggle fair share", "c Cycle colouring"):
             assert control in help_text, help_text
         terminal.key(b"\x1b")
 
@@ -277,6 +277,13 @@ def split_cycling(binary, fixture):
         # The new split opens past its own rows into the free space.
         terminal.tree_row("user.slice")
         terminal.tree_row("<direct>")
+        terminal.tree_row("Kernel")
+        terminal.key(b"*")
+        row, line = terminal.tree_row("Cached files")
+        assert line[47] == "▏", screen.display
+        terminal.tree_row("<direct>")
+        terminal.tree_row("more")
+        assert not any(name_text(line[57:]).endswith("Kernel") for line in screen.display[8:-6])
         terminal.quit()
 
 

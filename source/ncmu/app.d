@@ -107,6 +107,15 @@ int run(Model model, ColorMode mode)
                             if (auto node = state.splitTarget(rows))
                                 rearrange = state.cycleSplit(node, key == '\t' ? 1 : -1, geometry.listHeight);
                         continue;
+                    case '*':
+                        arrange();
+                        if (!geometry.tooSmall)
+                            if (auto node = state.splitTarget(rows))
+                            {
+                                state.isolate(node, geometry.listHeight);
+                                rearrange = true;
+                            }
+                        continue;
                     case '1', '2', '3', '4', '5', '6', '7':
                         arrange();
                         if (!geometry.tooSmall)

@@ -180,6 +180,19 @@ struct ViewState
         return true;
     }
 
+    /// Fold everything beside the row's ancestry and expand its subtree.
+    void isolate(Node node, uint height)
+    {
+        message = null;
+        auto viewRoot = root();
+        Expansion expansion;
+        // Each ancestor shows the child leading to the row and sums the rest.
+        if (node !is viewRoot)
+            expansion.reveal(viewRoot, node);
+        expansions[expansionKey] = expansion;
+        fill(node, height);
+    }
+
     // Open a row of the current page and expand its subtree, largest first,
     // into the rows that the rest of the list leaves free.
     private void fill(Node node, uint height)
@@ -735,4 +748,36 @@ unittest // Opening a row on a full screen still gives its subtree a few rows, i
     view.rows = view.state.arrange(height, TestView.width);
     assert(view.rows.count!(row => row.parent is documents) == ViewState.minimumSubtreeRows);
     assert(view.state.selected == view.state.scroll);
+}
+
+unittest // Isolating a row folds everything beside its ancestry and expands its subtree.
+{
+    import std.algorithm : filter, map;
+    import std.array : array;
+
+    import std.string : join;
+
+    auto view = TestView.fixture();
+    auto ram = view.select("RAM");
+    auto cache = view.select("Cached files");
+    view.press(Navigate.toggle);
+    view.state.isolate(cache, TestView.height);
+    view.arrange();
+    assert(view.selected is cache && view.rows[view.state.selected].marker == Marker.expanded);
+    string[] outside;
+    foreach (row; view.rows)
+        if (row.node !is cache && !row.key.startsWith(cache.key ~ '\x1f'))
+        {
+            outside ~= row.name;
+            assert(row.node is ram || row.marker != Marker.expanded || row.parent is null);
+        }
+    // Swap is the only other child of the root, so no summary row can stand for it.
+    assert(outside == ["RAM + swap", "RAM", "+4 more", "Swap"], outside.join(", "));
+    assert(view.rows.length > outside.length + 1);
+
+    // At the view root this is the initial layout.
+    auto initial = TestView.fixture();
+    view.state.isolate(view.state.root(), TestView.height);
+    view.arrange();
+    assert(view.rows.map!(row => row.key).array == initial.rows.map!(row => row.key).array);
 }

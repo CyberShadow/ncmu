@@ -18,7 +18,9 @@ nix flake check
 
 Use ↑/↓ or `j`/`k` to select a row. Space toggles expansion.
 → or `l` expands a row or selects its first child. ← or `h` folds a
-row or selects its parent. Enter opens the selected subtree as the new
+row or selects its parent. `*` folds everything beside the selected row and
+its ancestors, summing their siblings into `+N more`, and expands the row's
+subtree into the window. Enter opens the selected subtree as the new
 view root. Esc, Backspace, and `q` return to the previous root and
 select the row that was opened. At the top, `q` quits.
 Use `i` to toggle the details panel and `?` for help.

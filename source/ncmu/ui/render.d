@@ -498,6 +498,7 @@ private string[] helpLines(int width, ref const ViewState state, const Model mod
     string[] paragraphs = [
         "↑↓ / j k / PgUp / PgDn / Home / End    Select a row",
         "Space    Expand or fold",
+        "*    Fold everything else and expand the selected row",
         "→ / l    Expand or select the first child",
         "Enter    Open the selected row as the view root",
         "← / h    Fold or select the parent",
