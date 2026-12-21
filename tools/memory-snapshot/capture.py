@@ -157,17 +157,27 @@ class Capture:
             "errno": code, "error": str(exc),
         })
 
+    def reading(self):
+        """Memory counters at one edge of a section, to date the other sources by."""
+        values = {"time": timestamp()}
+        for name in ("meminfo", "vmstat"):
+            data = self.read(PROC / name)
+            if data is not None:
+                values[name] = decode(data)
+        return values
+
     @contextmanager
     def part(self, name):
         previous_section = self.section
         self.section = name
         progress(f"Starting {name}")
         start, cpu = time.monotonic(), time.process_time()
-        stats = {}
+        stats = {"before": self.reading()}
         self.sections[name] = stats
         try:
             yield stats
         finally:
+            stats["after"] = self.reading()
             self.section = previous_section
             stats.update(wall_seconds=round(time.monotonic() - start, 3),
                          cpu_seconds=round(time.process_time() - cpu, 3))
@@ -624,7 +634,8 @@ README = """Linux memory capture, format 1
 ================================
 
 manifest.json records host details, coverage, timings, error counts and peak RSS
-(in KiB). This is a sequence of live observations and may contain races across
+(in KiB). Each of its sections has before and after readings of /proc/meminfo
+and /proc/vmstat with their times. This is a sequence of live observations and may contain races across
 sources. Source bytes in JSON strings use UTF-8 with surrogateescape on decode
 (and can be recovered with the same error handler on encode).
 
