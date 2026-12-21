@@ -98,6 +98,23 @@ compressed and on-device backing. The browser splits the root by Location
 first. Where that split ends, RAM continues by Type and Swap placements
 continue by Unit, the dimension measured jointly with the placement.
 
+## RAM budgets
+
+The physical page scan (`kpageflags`, `kpagecount` and `kpagecgroup`) is
+the inventory of record for the classes it tells apart: free, anonymous,
+cached, in-memory file and swap-cache pages. Their sizes are the scan's,
+and a file page that no process mapped at the scan is unmapped, whatever
+pagemap saw of it earlier. Kernel memory and the zswap pool take their
+`/proc/meminfo` totals, from the reading taken nearest the scan. Older
+captures only have the reading made at their start. What those leave of
+total RAM is the `Unexplained` row. Nothing is scaled to close a gap
+between the two sources.
+
+The pagemap walk takes minutes, so the scan and a meminfo reading can
+disagree widely. The details panel states meminfo's figure on each scanned
+category. `diagnostics.scan_vs_meminfo` records both, and
+`diagnostics.meminfo_read_at` the time of the reading.
+
 ## Kernel memory and processes
 
 The snapshot builder gives two kinds of kernel memory to processes.
@@ -127,14 +144,51 @@ identified.
 
 ## Census enrichment
 
-The census merge replaces the type/file factor of the unmapped disk
-cache and the dentry and inode cache rows in the slab type/file factor.
-The measured census bytes enter both accountings unchanged. Each
-remaining budget is recorded under a `<not identified>` remainder in
-its own accounting. Filesystem-relative directory paths account for
-mount roots. Directory rows subtract their nearest reported descendants
-before consuming their superblock budget. A budget violation rejects the
-affected census part as described below.
+The census merge takes page-cache rows from the census `folios` section,
+which `census.py --folios` writes, and directory and inode slab bytes from
+its dentry and inode counts. The measured bytes enter both accountings
+unchanged.
+
+### Page cache
+
+The snapshot's pagemap join already covers mapped pages, so only the
+`unmapped` column of each census row is used. The census cgroup inode
+numbers become units through the paths the census records, which must
+match cgroups of the snapshot.
+
+The unit of acceptance is a cell: disk cache or in-memory files, one
+unit and one cache state. Its budget is the snapshot's count of unmapped
+pages there. A cell whose census rows fit is accepted, and the rest of its
+budget becomes a remainder. A cell with more census bytes than pages is
+rejected whole, because the two scans saw different pages there. Its bytes
+keep their unit and state but have no file.
+
+Accepted rows and remainders are joint facts, so the unmapped disk cache
+block has a single factor after the merge. Unmapped in-memory files in the
+`Measured` block are replaced in the same way. Remainders have the File
+value `<not identified>`, and those of the disk cache also have the Type
+`Cached files` > `<not identified>`, because they can hold file data or
+Btrfs metadata. Inodes below the census size threshold are grouped by
+superblock and Btrfs root as `<N smaller files>`.
+
+Every census filesystem appears once under File. The builder records the
+device, inode and path of each mapped file in `diagnostics.mapped_paths`
+and the device of each mount it names in `diagnostics.mapped_devices`.
+The merge uses them to move mapped files under their filesystem's name. A
+mapped file shares the node of a census inode with the same superblock,
+inode number and file name. Otherwise its namespace path is reversed
+through the census mounts, and a path that cannot be reversed goes under
+`<unresolved path>`. Filesystems unknown to the census keep their names.
+The merged model drops both records.
+
+### Slab
+
+The merge replaces the dentry and inode cache rows in the slab type/file
+factor. Each remaining budget is recorded under a `<not identified>`
+remainder in its own accounting. Filesystem-relative directory paths
+account for mount roots. Directory rows subtract their nearest reported
+descendants before consuming their superblock budget. A budget violation
+rejects the affected census part as described below.
 
 ## Field types
 
@@ -314,29 +368,25 @@ the superblock's measured budget `B`, reject that slab cache part.
 For an accepted part, the `<unresolved directory>` row holds
 `LB − E` and the `<not identified>` row holds `B − LB`.
 
-A disk part is one superblock's metadata and file data, including
-identified inodes, unresolved paths and census remainders across all
-its roots. Failure of any local metadata, root or inode budget rejects
-the whole disk part. A slab part is one cache on one superblock. It
-includes all exact directory rows, the unresolved directory row and
-the census remainder. Dentry and inode-cache parts are independent.
-A count or byte budget failure in one excludes all its rows and leaves
-the other cache and the disk part eligible.
+A slab part is one cache on one superblock. It includes all exact
+directory rows, the unresolved directory row and the census remainder.
+Dentry and inode-cache parts are independent. A count or byte budget
+failure in one excludes all its rows and leaves the other cache eligible.
 
-After local checks, compare the sum of all surviving parts for each
-shared snapshot budget to both accountings. The shared budgets are the
-unmapped disk cache block and each individual named slab cache. If
-either accounting is exceeded, reject every part drawing on that
-budget. The result is independent of report order. A rejection emits no
-census rows. Its unused allocation remains in the snapshot-level
-`<not identified>` remainder. Accepted measurements retain their bytes.
+After local checks, compare the sum of all surviving parts of each named
+slab cache to both accountings. If either is exceeded, reject every part
+drawing on that cache. The result is independent of report order. A
+rejection emits no census rows. Its unused allocation remains in the
+snapshot-level `<not identified>` remainder. Accepted measurements retain
+their bytes.
 
-Each rejection is listed in `diagnostics.census_rejections` and warned
-on stderr with the part, budget, census sum, excess, units and reason
-`census inconsistent with snapshot`. Shared-budget rejections also
-record the limiting accounting and every exceeded accounting. The
-provenance records the rejection count. Genuine input errors such as
-a path matching no recorded mount point still fail the merge.
+Each rejection, of a slab part or a page-cache cell, is listed in
+`diagnostics.census_rejections` and warned on stderr with the part,
+budget, census sum, excess, units and reason
+`census inconsistent with snapshot`. Shared-budget rejections also record
+the limiting accounting and every exceeded accounting. The provenance
+records the rejection count. Genuine input errors such as a path matching
+no recorded mount point still fail the merge.
 
 A missing object size leaves that cache's directory bytes unplaced and
 is recorded in provenance. Other caches can still be placed. An already

@@ -34,6 +34,9 @@ PAGE = 4096
 ACCOUNTS = ("fair", "represented")
 SLAB = ("Kernel", "Object caches (slab)")
 DISK = ("Cached files", "File data")
+METADATA = ("Cached files", "Btrfs metadata")
+UNKNOWN_CACHE = ("Cached files", "<not identified>")
+SHMEM = ("In-memory files (tmpfs, shm)",)
 REMAINDER = "<not identified>"
 
 
@@ -99,7 +102,8 @@ def synthetic_capture(directory, meminfo=(), cgroups=None, status=(), present=13
     write_capture(directory, "smaps", maps)
     write_capture(directory, "pagemap", index)
     write_words(directory, "pagemap", words)
-    write_words(directory, "kpageflags", [1 << 10] + [1 << 12] * 4 + [1 << 5] * 5 + [1 << 10] * 3)
+    # Anonymous, cached, slab and one unclassified page after the free one.
+    write_words(directory, "kpageflags", [1 << 10] + [1 << 12] * 4 + [1 << 5] * 5 + [1 << 7] * 2 + [0])
     write_words(directory, "kpagecount", [0, 1, 1, 1, 2] + [0] * 8)
     write_words(directory, "kpagecgroup", [1] * 13)
 
@@ -112,6 +116,12 @@ def build(directory, threshold):
     builder = BUILDER["build"]
     with patch.dict(builder.__globals__, PFNS=13, CHUNK=5), redirect_stderr(StringIO()):
         return builder(directory, threshold, "2026-03-01T10:20:30Z")
+
+
+def folio_inode(inode, path, *rows, superblock=1, btrfs_root=5, kind="disk", generation=2):
+    """A census inode. Each row is (cgroup, state, mapped pages, unmapped pages)."""
+    return dict(superblock=superblock, inode=inode, generation=generation, btrfs_root=btrfs_root, kind=kind,
+                path=path, rows=[list(row) for row in rows])
 
 
 def census():
@@ -128,8 +138,15 @@ def census():
             inode_slab=dict(cache="inode_cache", attributed_bytes=5 * 128),
             dentries=dict(total=dict(positive=10, negative=0, cursors=0)),
         )],
-        top_inodes=[dict(kind="disk", superblock=1, btrfs_root=5, path="/mnt/doc-\udcfe%",
-                         inode=17, generation=2, pages=1)],
+        folios=dict(
+            started_at="2026-03-02T00:00:00+00:00", states=["clean", "dirty", "writeback"], cgroups={"1": "/"},
+            inodes=[
+                folio_inode(17, "/mnt/doc-\udcfe%", (1, 0, 0, 1)),
+                folio_inode(1, None, (1, 0, 0, 1), btrfs_root=None, kind="btrfs_metadata", generation=0),
+            ],
+            small=[dict(superblock=1, btrfs_root=5, kind="disk", shmem_origin=None, inodes=1,
+                        rows=[[1, 0, 0, 1]])],
+        ),
         slabs=dict(slabinfo=[dict(dentry=dict(objsize=64), inode_cache=dict(objsize=128))]),
         dentries=dict(top_dirs=[
             directory("/mnt/dir", 8, 4), directory("/mnt/dir/sub", 5, 3),
@@ -165,6 +182,17 @@ def named_rows(model, factor):
         tuple(path[value] for path, value in zip(paths, key)): amounts
         for key, amounts in zip(zip(*factor["columns"]), zip(*(factor[a] for a in ACCOUNTS)))
     }
+
+
+def disk_rows(model):
+    """The unmapped disk cache by (type, file), over all units and states."""
+    block = blocks(model)["Unmapped disk cache"]
+    factor, = block["factors"]
+    result = {}
+    for (typ, _, _, _, file, _), (fair, represented) in named_rows(model, factor).items():
+        old = result.get((typ, file), (0, 0))
+        result[typ, file] = old[0] + fair, old[1] + represented
+    return result
 
 
 def marginals(model, replacements):
@@ -720,7 +748,7 @@ class CaptureTests(unittest.TestCase):
         report["superblocks"][0]["mounts"] = [
             dict(id=i, point=point, root=root) for i, (point, root) in enumerate(mounts, 1)
         ]
-        report["top_inodes"][0]["path"] = inode
+        report["folios"]["inodes"][0]["path"] = inode
         report["dentries"]["top_dirs"] = [
             dict(superblock=1, path=path, path_status="resolved" if path is not None else "no_connected_path",
                  positive=positive, negative=0, cursors=0, inodes=inodes,
@@ -745,7 +773,7 @@ class CaptureTests(unittest.TestCase):
             for order in permutations(mounts):
                 with self.subTest(mounts=order):
                     merged = self.merge_census(self.ranking_report(order, inode, [(ranking, 5, 2)]))
-                    rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+                    rows = disk_rows(merged)
                     self.assertEqual(rows[DISK, ("btrfs [1]", *file_parent, "doc [17:2]")],
                                      (PAGE, PAGE))
                     self.assert_slab_placement(merged, "dentry", {file_parent: 320, (REMAINDER,): 320}, 640)
@@ -756,7 +784,7 @@ class CaptureTests(unittest.TestCase):
         report = self.ranking_report([("/mnt", "/"), ("/mnt/bind", "/")],
                                      "/mnt/bind/file", [("/mnt/bind", 5, 2)])
         merged = self.merge_census(report)
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        rows = disk_rows(merged)
         self.assertEqual(rows[DISK, ("btrfs [1]", "bind", "file [17:2]")], (PAGE, PAGE))
         self.assert_slab_placement(merged, "dentry", {("bind",): 320, (REMAINDER,): 320}, 640)
         self.assert_slab_placement(merged, "inode_cache", {("bind",): 256, (REMAINDER,): 384}, 640)
@@ -766,14 +794,14 @@ class CaptureTests(unittest.TestCase):
         report = self.ranking_report([("/mnt/bind", "/"), ("/mnt", "/")],
                                      "/mnt/bind/file", [("/mnt/bind", 5, 2)])
         merged = self.merge_census(report)
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        rows = disk_rows(merged)
         self.assertEqual(rows[DISK, ("btrfs [1]", "file [17:2]")], (PAGE, PAGE))
         self.assert_slab_placement(merged, "dentry", {(): 320, (REMAINDER,): 320}, 640)
         self.assert_slab_placement(merged, "inode_cache", {(): 256, (REMAINDER,): 384}, 640)
         report = self.ranking_report([("/canonical", "/volume"), ("/alias", "/volume")],
                                      "/alias/doc", [("/alias/subdir", 8, 4)])
         merged = self.merge_census(report)
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        rows = disk_rows(merged)
         self.assertEqual(rows[DISK, ("btrfs [1]", "Subvolume 5", "<unresolved path> [17:2]")],
                          (PAGE, PAGE))
         for cache in ("dentry", "inode_cache"):
@@ -791,7 +819,7 @@ class CaptureTests(unittest.TestCase):
         report = self.ranking_report([("/mnt", "/A"), ("/alias//deleted", "/A")],
                                      "/alias//deleted/doc", [("/alias//deleted", 8, 4)])
         merged = self.merge_census(report)
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        rows = disk_rows(merged)
         self.assertEqual(rows[DISK, ("btrfs [1]", "Subvolume 5", "<unresolved path> [17:2]")],
                          (PAGE, PAGE))
         for cache in ("dentry", "inode_cache"):
@@ -806,7 +834,7 @@ class CaptureTests(unittest.TestCase):
         report = self.ranking_report(mounts, top_dir, [(top_dir, 8, 4)])
         merged = self.merge_census(report)
         path = ("B",) + ("x",) * 4095
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        rows = disk_rows(merged)
         self.assertEqual(rows[DISK, ("btrfs [1]", *path[:-1], "x [17:2]")], (PAGE, PAGE))
         for cache in ("dentry", "inode_cache"):
             self.assert_slab_placement(merged, cache, {path: 512, (REMAINDER,): 128}, 640)
@@ -816,7 +844,7 @@ class CaptureTests(unittest.TestCase):
         mounts = [("/m", "/old//deleted"), ("/m/n", "/B")]
         report = self.ranking_report(mounts, "/m/n/doc", [("/m/n/dir", 8, 4)])
         merged = self.merge_census(report)
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        rows = disk_rows(merged)
         self.assertEqual(rows[DISK, ("btrfs [1]", "Subvolume 5", "<unresolved path> [17:2]")],
                          (PAGE, PAGE))
         for cache in ("dentry", "inode_cache"):
@@ -836,13 +864,13 @@ class CaptureTests(unittest.TestCase):
         mounts = [("/mnt", "/"), ("/mnt/other", "/sub"), ("/elsewhere", "/other")]
         report = self.ranking_report(mounts, "/mnt/other/x", [("/mnt/other", 5, 2)])
         merged = self.merge_census(report)
-        disk = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        disk = disk_rows(merged)
         self.assertEqual(disk[DISK, ("btrfs [1]", "sub", "x [17:2]")], (PAGE, PAGE))
         self.assert_slab_placement(merged, "dentry", {("sub",): 320, (REMAINDER,): 320}, 640)
         self.assert_slab_placement(merged, "inode_cache", {("sub",): 256, (REMAINDER,): 384}, 640)
         report["superblocks"][0]["mounts"].pop()
         merged = self.merge_census(report)
-        disk = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        disk = disk_rows(merged)
         self.assertEqual(disk[DISK, ("btrfs [1]", "Subvolume 5", "<unresolved path> [17:2]")],
                          (PAGE, PAGE))
         self.assert_slab_placement(merged, "dentry", {("<unresolved directory>",): 320, (REMAINDER,): 320}, 640)
@@ -867,7 +895,7 @@ class CaptureTests(unittest.TestCase):
                     self.assert_slab_placement(merged, "inode_cache", {
                         keep: 256, (*keep, "child"): 128, ("<unresolved directory>",): 256,
                     }, 640)
-                    disk = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+                    disk = disk_rows(merged)
                     self.assertEqual(disk[DISK, ("btrfs [1]", "Subvolume 5", "<unresolved path> [17:2]")],
                                      (PAGE, PAGE))
 
@@ -936,7 +964,7 @@ class CaptureTests(unittest.TestCase):
                     (REMAINDER,): remainder,
                 }, 640)
                 self.assertIn("1 directory rankings", merged["provenance"][-1])
-                rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+                rows = disk_rows(merged)
                 self.assertEqual(rows[DISK, ("btrfs [1]", "Subvolume 5", "<unresolved path> [17:2]")],
                                  (PAGE, PAGE))
 
@@ -963,7 +991,7 @@ class CaptureTests(unittest.TestCase):
                 self.assert_slab_placement(merged, "inode_cache", {
                     ("<unresolved directory>",): 512, (REMAINDER,): 128,
                 }, 640)
-                disk = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+                disk = disk_rows(merged)
                 self.assertEqual(disk[DISK, ("btrfs [1]", "Subvolume 5", "<unresolved path> [17:2]")],
                                  (PAGE, PAGE))
                 self.assertIn(f"non-canonical mounts: btrfs [1] mount 1 ({point!r} from {root!r})",
@@ -995,11 +1023,6 @@ class CaptureTests(unittest.TestCase):
         report = self.ranking_report([("/mnt", "/A")], "/mnt/doc", [("/mnt/doc [17:2]", 1, 0)])
         with self.assertRaisesRegex(ValueError, r"file hierarchy: conflicting captured/generated identities"):
             self.merge_census(report)
-
-    def test_merge_rejects_loaded_display_collision(self):
-        merged = self.merge_census(census())
-        with self.assertRaisesRegex(ValueError, r"file hierarchy: conflicting captured/generated identities at .*btrfs"):
-            MERGE["merge"](merged, census())
 
     def test_directory_node_identity_and_generated_subvolume_collision(self):
         report = census()
@@ -1034,23 +1057,23 @@ class CaptureTests(unittest.TestCase):
         sb = report["superblocks"][0]
         sb["inode_slab"] = dict(cache=None, inodes=5, attributed_bytes=None)
         sb["mounts"] = []
-        report["top_inodes"][0]["path"] = None
+        report["folios"]["inodes"][0]["path"] = None
         for row in report["dentries"]["top_dirs"]:
             row.update(path=None, path_status="no_mount_in_namespace")
         merged = self.merge_census(report)
         slab = named_rows(merged, blocks(merged)["Slab"]["factors"][1])
         self.assertEqual(slab[(*SLAB, "inode_cache"), ("<none>",)], (PAGE, PAGE))
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        rows = disk_rows(merged)
         prefix = ("btrfs [1]", "Subvolume 5")
         unresolved = (*prefix, "<unresolved path> [17:2]")
         self.assertEqual(rows[DISK, unresolved], (PAGE, PAGE))
-        self.assertEqual(rows[DISK, (*prefix, REMAINDER)], (PAGE, PAGE))
+        self.assertEqual(rows[DISK, (*prefix, "<1 smaller files>")], (PAGE, PAGE))
         tree, = hierarchies(merged)["file"]
         self.assertEqual(tree["role"][node_paths(tree).index(unresolved)], "remainder")
 
     def test_merge_top_inode_and_directory_share_mount_coordinates(self):
         report = census()
-        report["top_inodes"][0].update(path="/mnt/dir/doc", btrfs_root=None)
+        report["folios"]["inodes"][0].update(path="/mnt/dir/doc", btrfs_root=None)
         report["superblocks"][0]["btrfs_roots"] = {}
         merged = self.merge_census(report)
         tree, = hierarchies(merged)["file"]
@@ -1062,7 +1085,7 @@ class CaptureTests(unittest.TestCase):
 
     def test_merge_captured_directory_cannot_share_a_remainder_path(self):
         report = census()
-        report["top_inodes"][0]["path"] = "/mnt/dir/doc"
+        report["folios"]["inodes"][0]["path"] = "/mnt/dir/doc"
         report["superblocks"][0]["mounts"][0]["root"] = "/<not identified>"
         with self.assertRaisesRegex(ValueError, "file hierarchy: conflicting captured/generated identities"):
             self.merge_census(report)
@@ -1117,7 +1140,7 @@ class CaptureTests(unittest.TestCase):
                 maps[0]["text"] = maps[0]["text"].replace("00:00 0 [heap]", f"00:02 91 {name}", 1)
                 write_capture(directory, "smaps", maps)
                 write_words(directory, "kpageflags", [1 << 10, 1 << 5] + [1 << 12] * 3 +
-                            [1 << 5] * 5 + [1 << 10] * 3)
+                            [1 << 5] * 5 + [1 << 7] * 2 + [0])
                 model = build(directory, 0)
                 _, represented = marginals(model, {})["Measured", "file"]
                 self.assertEqual(represented[mount, tail + " [2:91]"], PAGE)
@@ -1156,7 +1179,7 @@ class CaptureTests(unittest.TestCase):
                 elif row["path"] == "/proc/vmallocinfo":
                     row["text"] = "0x1000-0x2000    4096 caller\u0085symbol+0x0/0x1 pages=1 vmalloc\n"
                 elif row["path"] == "/proc/meminfo":
-                    row["text"] = row["text"].replace("Cached: 20", "Cached: 16").replace(
+                    row["text"] = row["text"].replace("Slab: 8", "Slab: 4").replace(
                         "VmallocUsed: 0", "VmallocUsed: 4",
                     )
             write_capture(directory, "global", globals_)
@@ -1185,7 +1208,7 @@ class CaptureTests(unittest.TestCase):
             with self.subTest(source=source):
                 report = census()
                 if source == "inode":
-                    report["top_inodes"][0]["path"] = "/mnt/\udcc3\udca9"
+                    report["folios"]["inodes"][0]["path"] = "/mnt/\udcc3\udca9"
                     expected = ("btrfs [1]", "volume", "é [17:2]")
                 else:
                     for row in report["dentries"]["top_dirs"]:
@@ -1203,15 +1226,9 @@ class CaptureTests(unittest.TestCase):
             ("/m\udcc3\udca9", "/vol\udcc3\udca9"), ("/alias", "/volé"),
         ], "/mé/doc", [("/mé/dir", 8, 4)])
         merged = self.merge_census(report)
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+        rows = disk_rows(merged)
         self.assertEqual(rows[DISK, ("btrfs [1]", "volé", "doc [17:2]")], (PAGE, PAGE))
         self.assert_slab_placement(merged, "dentry", {("volé", "dir"): 512, (REMAINDER,): 128}, 640)
-
-    def test_merge_rejects_top_inode_for_undeclared_btrfs_root(self):
-        report = census()
-        report["top_inodes"][0]["btrfs_root"] = 99
-        with self.assertRaisesRegex(ValueError, r"btrfs \[1\]: top inode 17 has 4096 bytes for undeclared Btrfs root 99"):
-            self.merge_census(report)
 
     def test_builder_reads_utf8_manifest_under_ascii_locale(self):
         with TemporaryDirectory() as temporary:
@@ -1219,7 +1236,8 @@ class CaptureTests(unittest.TestCase):
             synthetic_capture(directory)
             stamp = "2026-03-01T10:20:30Z"
             (directory / "manifest.json").write_text(
-                json.dumps(dict(start=stamp, hostname="café"), ensure_ascii=False), encoding="utf-8",
+                json.dumps(dict(start=stamp, hostname="café", sections=dict(
+                    file_cache=dict(skipped=False), physical=dict())), ensure_ascii=False), encoding="utf-8",
             )
             output = directory / "model.json.gz"
             launcher = ("import runpy, sys; "
@@ -1248,7 +1266,7 @@ class CaptureTests(unittest.TestCase):
             with gzip.open(model_path, "wt", encoding="utf-8") as stream:
                 stream.write(utf8_model)
             report = census()
-            report["top_inodes"][0]["path"] = "/mnt/café"
+            report["folios"]["inodes"][0]["path"] = "/mnt/café"
             census_path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
             env = dict(os.environ, LC_ALL="C")
             for tool, arguments in (
@@ -1259,7 +1277,7 @@ class CaptureTests(unittest.TestCase):
                                check=True, capture_output=True, env=env)
             with gzip.open(merged_path, "rt", encoding="utf-8") as stream:
                 merged = load_model(stream)
-            rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
+            rows = disk_rows(merged)
             self.assertEqual(rows[DISK, ("sda1 — /mnt (btrfs)", "volume", "café [17:2]")], (PAGE, PAGE))
 
     def test_merge_adds_btrfs_metadata_file_hint(self):
@@ -1277,17 +1295,20 @@ class CaptureTests(unittest.TestCase):
     def test_merge_measures_disk_rows_and_marks_remainder(self):
         merged = MERGE["merge"](deepcopy(self.model), census())
         block = blocks(merged)["Unmapped disk cache"]
-        factor = block["factors"][1]
         filesystem = ("btrfs [1]",)
-        self.assertEqual(named_rows(merged, factor), {
+        self.assertEqual(disk_rows(merged), {
             (DISK, (*filesystem, "volume", "doc-\udcfe% [17:2]")): (PAGE, PAGE),
-            (DISK, (*filesystem, "Subvolume 5", REMAINDER)): (PAGE, PAGE),
-            (("Cached files", "Btrfs metadata"), (*filesystem, "<metadata>")): (PAGE, PAGE),
-            (DISK, (REMAINDER,)): (2 * PAGE, 2 * PAGE),
+            (DISK, (*filesystem, "Subvolume 5", "<1 smaller files>")): (PAGE, PAGE),
+            (METADATA, (*filesystem, "<metadata>")): (PAGE, PAGE),
+            (UNKNOWN_CACHE, (REMAINDER,)): (2 * PAGE, 2 * PAGE),
         })
         tree, = hierarchies(merged)["file"]
         self.assertEqual(tree["role"][node_paths(tree).index((REMAINDER,))], "remainder")
+        factor, = block["factors"]
         self.assertEqual([sum(factor[a]) for a in ACCOUNTS], block["totals"])
+        # Every row is one joint fact.
+        for typ, location, unit, process, file, state in named_rows(merged, factor):
+            self.assertEqual((location, unit, process, state), (("RAM",), ("<root>",), ("<none>",), ("clean",)))
 
     def test_merge_uses_exclusive_directory_counts(self):
         merged = MERGE["merge"](deepcopy(self.model), census())
@@ -1331,39 +1352,20 @@ class CaptureTests(unittest.TestCase):
                               excess=measured - budget))
         return merged, rejected[0]
 
-    def test_merge_rejects_disk_block_over_budget(self):
+    def test_merge_rejects_the_cell_over_its_unmapped_pages(self):
         report = census()
-        report["superblocks"][0]["pages"] = 6
-        merged, rejection = self.assert_rejection(
-            report, "btrfs [1] disk cache", "Unmapped disk cache", 20480, 24576,
+        report["folios"]["inodes"][0]["rows"] = [[1, 0, 0, 4]]
+        merged, _ = self.assert_rejection(
+            report, "disk cache, unit /, clean", "unmapped pages of the unit and state", 20480, 24576,
         )
-        self.assertEqual(rejection["accounting"], "fair")
-        self.assertEqual([r["accounting"] for r in rejection["aggregate_failures"]], list(ACCOUNTS))
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
-        self.assertEqual(rows, {(DISK, (REMAINDER,)): (20480, 20480)})
-
-    def test_merge_rejects_all_parts_over_shared_disk_budget_regardless_of_order(self):
-        report = census()
-        second = deepcopy(report["superblocks"][0])
-        second.update(superblock=2, fs="ext4", btrfs_tree_pages_in_list=0, btrfs_roots={})
-        for superblocks in (report["superblocks"] + [second], [second] + report["superblocks"]):
-            with self.subTest(order=[sb["superblock"] for sb in superblocks]):
-                merged, rejected = self.merge_with_rejections(dict(report, superblocks=superblocks))
-                self.assertEqual({r["part"] for r in rejected}, {"btrfs [1] disk cache", "ext4 [2] disk cache"})
-                self.assertTrue(all(r["budget"] == 20480 and r["census_sum"] == 24576
-                                    and r["excess"] == 4096 for r in rejected))
-                rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
-                self.assertEqual(rows, {(DISK, (REMAINDER,)): (20480, 20480)})
-                slab = named_rows(merged, blocks(merged)["Slab"]["factors"][1])
-                self.assertEqual(slab[(*SLAB, "dentry"), ("btrfs [1]", "volume", "dir")],
-                                 (192, 192))
+        self.assertEqual(disk_rows(merged), {(UNKNOWN_CACHE, (REMAINDER,)): (20480, 20480)})
 
     def test_merge_rejects_all_parts_over_one_shared_slab_cache_budget(self):
         report = census()
         first = report["superblocks"][0]
         first["dentries"]["total"]["positive"] = 60
         second = deepcopy(first)
-        second.update(superblock=2, fs="tmpfs", kind="shmem")
+        second.update(superblock=2, fs="tmpfs", kind="shmem", device="0:36")
         report["superblocks"].append(second)
         merged, rejected = self.merge_with_rejections(report)
         self.assertEqual({r["part"] for r in rejected}, {"btrfs [1] dentry", "tmpfs [2] dentry"})
@@ -1373,18 +1375,9 @@ class CaptureTests(unittest.TestCase):
                           if typ == (*SLAB, "dentry")}, {(REMAINDER,): (PAGE, PAGE)})
         self.assertIn(((*SLAB, "inode_cache"), ("btrfs [1]", "volume", "dir")), slab)
         self.assertEqual(slab[(*SLAB, "inode_cache"), ("tmpfs [2]", REMAINDER)], (640, 640))
-        disk = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
-        self.assertEqual(disk[("Cached files", "Btrfs metadata"), ("btrfs [1]", "<metadata>")],
+        disk = disk_rows(merged)
+        self.assertEqual(disk[METADATA, ("btrfs [1]", "<metadata>")],
                          (PAGE, PAGE))
-
-    def test_merge_rejects_local_disk_overrun_without_rejecting_slab(self):
-        report = census()
-        report["superblocks"][0]["btrfs_roots"]["5"] = 3
-        merged, _ = self.assert_rejection(report, "btrfs [1] disk cache", "btrfs [1] file data", 8192, 12288)
-        rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
-        self.assertEqual(rows, {(DISK, (REMAINDER,)): (20480, 20480)})
-        slab = named_rows(merged, blocks(merged)["Slab"]["factors"][1])
-        self.assertIn(((*SLAB, "dentry"), ("btrfs [1]", "volume", "dir")), slab)
 
     def test_merge_rejects_slab_cache_over_budget(self):
         report = census()
@@ -1416,7 +1409,202 @@ class CaptureTests(unittest.TestCase):
         base = dict(deepcopy(self.model), provenance=["snapshot source"])
         merged = MERGE["merge"](base, census())
         self.assertEqual(merged["provenance"],
-                         ["snapshot source", "cache census 2026-03-02 (measured bytes)"])
+                         ["snapshot source", "cache census 2026-03-02 (measured bytes); "
+                          "unmapped page cache from its page scan at 00:00"])
+
+
+def rewrite(directory, name, change):
+    rows = list(BUILDER["records"](directory / f"{name}.jsonl.gz"))
+    change(rows)
+    write_capture(directory, name, rows)
+
+
+class ScanTests(unittest.TestCase):
+    """The page scan sizes the classes it tells apart, whatever meminfo said earlier."""
+
+    STALE = dict(MemTotal=48, MemFree=12, AnonPages=32, Cached=4)
+
+    def test_scanned_classes_keep_their_scan_size_and_report_meminfo(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            synthetic_capture(directory, meminfo=self.STALE)
+            model = build(directory, 0)
+        sizes = Counter()
+        for block in model["blocks"]:
+            for factor in block["factors"]:
+                if "type" in factor["dimensions"]:
+                    for key, (fair, _) in named_rows(model, factor).items():
+                        sizes[key[factor["dimensions"].index("type")][0]] += fair
+        self.assertEqual({name: sizes[name] for name in ("Free", "Process memory (anonymous)", "Cached files")},
+                         {"Free": PAGE, "Process memory (anonymous)": 4 * PAGE, "Cached files": 5 * PAGE})
+        anon = model["diagnostics"]["scan_vs_meminfo"]["Process memory (anonymous)"]
+        self.assertEqual(anon, dict(scan_bytes=4 * PAGE, meminfo_bytes=8 * PAGE, meminfo_fields="AnonPages"))
+        tree, = hierarchies(model)["type"]
+        node = node_paths(tree).index(("Cached files",))
+        self.assertEqual(tree["notes"][str(node)],
+                         "Sized from the physical page scan: 0.0 GiB. /proc/meminfo at 10:20 UTC said "
+                         "0.0 GiB (Cached + Buffers - Shmem).")
+
+    def test_file_page_unmapped_at_the_scan_is_not_its_earlier_readers(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            synthetic_capture(directory)
+            rewrite(directory, "smaps", lambda rows: rows[1].update(
+                text=rows[1]["text"].replace("00:00 0 [stack]", "00:01 91 /mnt/lib")))
+            rewrite(directory, "smaps", lambda rows: rows[2].update(
+                text=rows[2]["text"].replace("00:00 0 [stack]", "00:01 91 /mnt/lib")))
+            write_words(directory, "kpageflags",
+                        [1 << 10] + [1 << 12] * 3 + [1 << 5] * 6 + [1 << 7] * 2 + [0])
+            write_words(directory, "kpagecount", [0, 1, 1, 1] + [0] * 9)
+            model = build(directory, 0)
+        unmapped = blocks(model)["Unmapped disk cache"]
+        self.assertEqual(unmapped["totals"], [6 * PAGE] * 2)
+        mapped = [key for key in named_rows(model, blocks(model)["Measured"]["factors"][0])
+                  if key[0][0] == "Cached files"]
+        self.assertEqual(mapped, [])
+
+    def test_reading_taken_at_the_scan_replaces_the_start_meminfo(self):
+        builder = BUILDER["build"]
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            synthetic_capture(directory)
+            meminfo, = (row["text"] for row in BUILDER["records"](directory / "global.jsonl.gz")
+                        if row["path"] == "/proc/meminfo")
+            reading = dict(time="2026-03-01T10:25:00+00:00", meminfo=meminfo.replace("Slab: 8", "Slab: 4"))
+            with patch.dict(builder.__globals__, PFNS=13, CHUNK=5), redirect_stderr(StringIO()):
+                model = builder(directory, 0, "2026-03-01T10:20:30Z", True, reading)
+        self.assertEqual(blocks(model)["Slab"]["totals"], [PAGE] * 2)
+        self.assertEqual(model["diagnostics"]["meminfo_read_at"], reading["time"])
+
+    def test_capture_sections_record_readings_at_both_edges(self):
+        capture = runpy.run_path(str(TOOLS / "memory-snapshot" / "capture.py"))
+        with TemporaryDirectory() as temporary, redirect_stderr(StringIO()):
+            directory = Path(temporary)
+            target = capture["Capture"](directory, directory.stat(), StringIO())
+            with target.part("physical"):
+                pass
+        readings = target.sections["physical"]
+        for edge in ("before", "after"):
+            parse_timestamp(readings[edge]["time"])
+            self.assertIn("MemTotal:", readings[edge]["meminfo"])
+            self.assertIn("nr_free_pages", readings[edge]["vmstat"])
+
+
+class FolioMergeTests(unittest.TestCase):
+    """Page-cache rows of the census, joined to the snapshot's units, states and mapped files."""
+
+    def setUp(self):
+        stub = patch.dict(MERGE["census_rows"].__globals__, superblock_labels=indexed_labels)
+        stub.start()
+        self.addCleanup(stub.stop)
+        self.temporary = TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+
+    def report(self, *inodes, **folios):
+        report = census()
+        del report["dentries"]
+        del report["superblocks"][0]["dentries"]
+        report["folios"].update(inodes=list(inodes), small=[], **folios)
+        return report
+
+    def merge(self, model, report):
+        with redirect_stderr(StringIO()):
+            merged = MERGE["merge"](model, report)
+        check_model(merged)
+        return merged
+
+    def test_cells_are_accepted_or_rejected_by_unit_and_state(self):
+        synthetic_capture(self.directory, cgroups=[dict(path="/", inode=1, files={"memory.stat": ""}),
+                                                   dict(path="/a", inode=2, files={"memory.stat": ""})])
+        dirty = 1 << 5 | 1 << 4
+        write_words(self.directory, "kpageflags",
+                    [1 << 10] + [1 << 12] * 4 + [dirty] + [1 << 5] * 4 + [1 << 7] * 2 + [0])
+        write_words(self.directory, "kpagecgroup", [1] * 6 + [2] + [1] * 6)
+        report = self.report(folio_inode(17, "/mnt/doc", (1, 0, 0, 4), (1, 1, 0, 1), (2, 0, 3, 1), (7, 0, 0, 1)),
+                             cgroups={"1": "/", "2": "/a", "7": "/gone"})
+        merged = self.merge(build(self.directory, 0), report)
+        self.assertEqual({(r["part"], r["budget"], r["census_sum"]) for r in
+                          merged["diagnostics"]["census_rejections"]},
+                         {("disk cache, unit /, clean", 3 * PAGE, 4 * PAGE),
+                          ("disk cache, unit /gone, clean", 0, PAGE)})
+        factor, = blocks(merged)["Unmapped disk cache"]["factors"]
+        doc = ("btrfs [1]", "volume", "doc [17:2]")
+        self.assertEqual({(typ, file, unit[-1], state[-1]): fair for
+                          (typ, _, unit, _, file, state), (fair, _) in named_rows(merged, factor).items()},
+                         {(DISK, doc, "<root>", "dirty"): PAGE, (DISK, doc, "a", "clean"): PAGE,
+                          (UNKNOWN_CACHE, (REMAINDER,), "<root>", "clean"): 3 * PAGE})
+        tree, = hierarchies(merged)["type"]
+        self.assertEqual(tree["role"][node_paths(tree).index(UNKNOWN_CACHE)], "remainder")
+
+    def test_unmapped_in_memory_files_are_attributed(self):
+        synthetic_capture(self.directory, meminfo=dict(Shmem=4))
+        write_words(self.directory, "kpageflags",
+                    [1 << 10] + [1 << 12] * 4 + [1 << 5] * 4 + [1 << 5 | 1 << 14] + [1 << 7] * 2 + [0])
+        report = self.report(folio_inode(3, "/tmp/x", (1, 0, 0, 1), superblock=2, btrfs_root=None, kind="shmem"))
+        report["superblocks"].append(dict(superblock=2, fs="tmpfs", id="tmpfs", device="0:9", kind="shmem",
+                                          mounts=[dict(point="/tmp", root="/")], btrfs_roots={},
+                                          inode_slab=dict(cache=None, inodes=0, attributed_bytes=None)))
+        merged = self.merge(build(self.directory, 0), report)
+        factor, = blocks(merged)["Measured"]["factors"]
+        self.assertEqual({(file, process): fair for (typ, _, _, process, file, _), (fair, _)
+                          in named_rows(merged, factor).items() if typ == SHMEM},
+                         {(("tmpfs [2]", "x [3:2]"), ("<none>",)): PAGE})
+
+    def mapped_capture(self, name, inode=91, threshold=0):
+        """A snapshot in which two processes map one cached page of a file."""
+        synthetic_capture(self.directory)
+
+        def smaps(rows):
+            for row in rows[1:]:
+                row["text"] = row["text"].replace("00:00 0 [stack]", f"00:01 {inode} {name}")
+
+        rewrite(self.directory, "smaps", smaps)
+        write_words(self.directory, "kpageflags",
+                    [1 << 10] + [1 << 12] * 3 + [1 << 5] * 6 + [1 << 7] * 2 + [0])
+        return build(self.directory, threshold)
+
+    def mapped_files(self, model, report):
+        report["superblocks"][0].update(device="0:1")
+        merged = self.merge(model, report)
+        tree, = hierarchies(merged)["file"]
+        self.assertNotIn(("/mnt",), node_paths(tree))
+        factor, = blocks(merged)["Measured"]["factors"]
+        return {file for (typ, _, _, _, file, _), (fair, _) in named_rows(merged, factor).items()
+                if typ == DISK and fair}, merged
+
+    def test_mapped_and_unmapped_pages_of_one_file_share_its_node(self):
+        files, merged = self.mapped_files(self.mapped_capture("/mnt/dir/lib"),
+                                          self.report(folio_inode(91, "/mnt/dir/lib", (1, 0, 1, 2))))
+        lib = ("btrfs [1]", "volume", "dir", "lib [91:2]")
+        self.assertEqual(files, {lib})
+        self.assertEqual(disk_rows(merged)[DISK, lib], (2 * PAGE, 2 * PAGE))
+
+    def test_mapped_file_the_census_does_not_list_moves_under_its_filesystem(self):
+        for name, path in (
+            ("/mnt/dir/lib", ("volume", "dir", "lib [91]")),
+            ("/mnt/dir/lib (deleted)", ("<deleted, still open>", "/mnt/dir/lib (deleted) [1:91]")),
+        ):
+            with self.subTest(name=name):
+                files, _ = self.mapped_files(self.mapped_capture(name), self.report())
+                self.assertEqual(files, {("btrfs [1]", *path)})
+
+    def test_inode_match_needs_the_same_file_name(self):
+        # Btrfs subvolumes can reuse an inode number.
+        files, _ = self.mapped_files(self.mapped_capture("/mnt/dir/lib"),
+                                     self.report(folio_inode(91, "/mnt/other", (1, 0, 0, 1))))
+        self.assertEqual(files, {("btrfs [1]", "volume", "dir", "lib [91]")})
+
+    def test_bucket_of_mapped_files_moves_with_its_directory(self):
+        files, _ = self.mapped_files(self.mapped_capture("/mnt/dir/lib", threshold=1 << 20), self.report())
+        self.assertEqual(files, {("btrfs [1]", "volume", "dir", "<1 smaller files>")})
+
+    def test_census_without_page_rows_is_refused(self):
+        synthetic_capture(self.directory)
+        report = census()
+        del report["folios"]
+        with self.assertRaisesRegex(ValueError, "run census.py with --folios"):
+            MERGE["merge"](build(self.directory, 0), report)
 
 
 class CaptureMetadataTests(unittest.TestCase):

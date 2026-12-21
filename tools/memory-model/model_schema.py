@@ -184,6 +184,7 @@ def display_path(path):
 
 
 RAM = generated("RAM")
+SHMEM_TYPE = "In-memory files (tmpfs, shm)"
 SWAP = generated("Swap")
 SWAP_PLACEMENT = {"Compressed in RAM": None, "On swap device": None,
                   "<not attributed>": "remainder"}

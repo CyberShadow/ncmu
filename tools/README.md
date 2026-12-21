@@ -25,11 +25,16 @@ ncmu_python="$(nix-build --no-out-link --expr '
   ])
 ')"
 sudo "$ncmu_python/bin/python" -I tools/memory-snapshot/capture.py "$PWD/-/ncmu-snapshot"
-sudo "$ncmu_python/bin/python" -IB tools/cache-census/census.py "$PWD/-/cache-census.json"
+sudo "$ncmu_python/bin/python" -IB tools/cache-census/census.py --folios "$PWD/-/cache-census.json"
 sudo "$ncmu_python/bin/python" -IB tools/memory-model/build-model.py ./-/ncmu-snapshot ./-/model-v3-before-census.json.gz
 sudo "$ncmu_python/bin/python" -IB tools/merge-cache-census.py ./-/model-v3-before-census.json.gz ./-/cache-census.json ./-/model-v3.json.gz
 sudo "$ncmu_python/bin/python" -IB tools/memory-model/model-summary.py ./-/model-v3.json.gz type=Kernel
 ```
+
+The capture's `--skip-crawl` leaves out the file crawl, which the census
+page-cache rows make unnecessary. The builder reads the manifest to learn
+that. Each section of the manifest has `/proc/meminfo` and `/proc/vmstat`
+readings from before and after it.
 
 The snapshot and census represent filesystem names as byte strings in
 the producer's filesystem decoding. The model tools normalize those
@@ -44,9 +49,16 @@ are left out of vmalloc areas, which meminfo counts them in as well. See
 The builder emits schema-v3 factors and prunes small file, PID and vmalloc-caller values at
 1 MiB by default. Change the threshold with `--threshold BYTES`.
 Slab cache names survive pruning so the merge can read each cache budget.
-For directory-level slab attribution, pass `--dentries` to the collector.
-Without it, the merge still uses file and inode census totals and leaves
-dentry attribution unchanged.
+The merge needs the census page-cache rows, so run the collector with
+`--folios`. For directory-level slab attribution, also pass `--dentries`.
+Without it, the merge still uses inode census totals and leaves dentry
+attribution unchanged.
+
+Page-cache rows are accepted per unit and cache state, and rejected where
+the census counted more pages than the snapshot. Take the census right
+after the snapshot, on a system as quiet as possible: cache that grows in
+between costs the whole cell its file attribution.
+
 The census merge uses measured bytes. Directory rankings can prove
 bytes whose exact placement is unknown. They appear in an
 `<unresolved directory>` row, and the budget beyond measured coverage

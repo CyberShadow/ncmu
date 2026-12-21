@@ -9,19 +9,28 @@ import sys
 # Make the shared schema module available when this script runs with python -I.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "memory-model"))
 from model_schema import (
-    MODEL_FACTORS, Decorated, Generated, captured, check_model, dump_model, factor_rows,
-    hierarchy_index, hierarchy_paths, intern_path, load_model, make_factor, normalize_source_json,
-    parse_census_date,
+    MODEL_FACTORS, SHMEM_TYPE, Captured, Decorated, Generated, captured, check_model, dump_model,
+    factor_rows, hierarchy, hierarchy_index, hierarchy_node, hierarchy_paths, intern_path, load_model,
+    make_factor, normalize_source_json, parse_census_date, parse_timestamp,
 )
 
 SLAB = ("Kernel", "Object caches (slab)")
 DISK = ("Cached files", "File data")
 REMAINDER = "<not identified>"
+METADATA = ("Cached files", "Btrfs metadata")
+BUFFERS = ("Cached files", "Block device buffers")
+# Type of the page cache the census did not account for.
+UNKNOWN_CACHE = ("Cached files", REMAINDER)
+SHMEM = (SHMEM_TYPE,)
+TYPE_HINTS = {METADATA: ["file"], UNKNOWN_CACHE: ["unit"]}
+REMAINDER_NOTE = ("Page cache that the census did not attribute to a file. It saw fewer pages in this "
+                  "unit and cache state than the snapshot, or more, and then none of them are used.")
 PATH_DEPTH = 4096  # Matches the visit limit in cache-census/census.py.
 
 
 UNIDENTIFIED = Generated(REMAINDER, "remainder")
 UNRESOLVED_DIRECTORY = Generated("<unresolved directory>", "remainder")
+UNRESOLVED_PATH = Generated("<unresolved path>", "remainder")
 
 
 class BudgetExceeded(ValueError):
@@ -185,77 +194,167 @@ def superblock_note(sb):
     return note
 
 
-def census_rows(census, notes):
-    census = normalize_source_json(census)
-    disk = {}
-    disk_parts = defaultdict(dict)
-    slab = defaultdict(dict)
-    page = census["page_size"]
-    supers = {r["superblock"]: r for r in census["superblocks"]}
-    names = {sid: Generated(label) for sid, label in superblock_labels(census["superblocks"]).items()}
-    mounts = {sid: recorded_roots(sb["mounts"], names[sid].name, notes["noncanonical_mounts"])
-              for sid, sb in supers.items()}
-    recorded_points = {sid: tuple(mount["point"].rstrip("/") for mount in sb["mounts"])
-                       for sid, sb in supers.items()}
+class Filesystems:
+    """The census superblocks, with their names and mounts."""
 
-    def locate(sid, path):
+    def __init__(self, superblocks, notes):
+        self.supers = {sb["superblock"]: sb for sb in superblocks}
+        self.names = {sid: Generated(label) for sid, label in superblock_labels(superblocks).items()}
+        self.devices = {sb["device"]: sb["superblock"] for sb in superblocks}
+        if len(self.devices) != len(superblocks):
+            raise ValueError("census superblocks share a device number")
+        self.mounts = {sid: recorded_roots(sb["mounts"], self.names[sid].name, notes["noncanonical_mounts"])
+                       for sid, sb in self.supers.items()}
+        self.points = {sid: tuple(mount["point"].rstrip("/") for mount in sb["mounts"])
+                       for sid, sb in self.supers.items()}
+        self.notes = notes
+
+    def locate(self, sid, path):
         if path is None:
             return {None}, True
-        roots, unusable = mounts[sid]
-        return candidate_locations(path, roots, names[sid].name, unusable, notes["stale_mount_paths"],
-                                   recorded_points[sid])
+        roots, unusable = self.mounts[sid]
+        return candidate_locations(path, roots, self.names[sid].name, unusable, self.notes["stale_mount_paths"],
+                                   self.points[sid])
 
-    top = Counter()
-    for row in census["top_inodes"]:
-        if row["kind"] != "disk":
-            continue
-        sid, root = row["superblock"], row["btrfs_root"]
-        measured = row["pages"] * page
-        if measured and root is not None:
-            declared_roots = supers[sid]["btrfs_roots"]
-            if root not in declared_roots and str(root) not in declared_roots:
-                raise ValueError(f"{names[sid].name}: top inode {row['inode']} has {measured} bytes "
-                                 f"for undeclared Btrfs root {root}")
-        candidates, unplaceable = locate(sid, row["path"])
-        suffix = f" [{row['inode']}:{row['generation']}]"
-        if not unplaceable and len(candidates) == 1:
-            source = next(iter(candidates))
-            file = ((names[sid], *captured(*source[:-1]), Decorated(source[-1], suffix))
-                    if source else (names[sid], Generated(suffix[1:])))
-            notes["exact_inode_paths"][names[sid].name] += 1
-            notes["exact_inode_bytes"][names[sid].name] += measured
+    def place(self, sid, path):
+        """Path components below the filesystem root of a namespace path, if certain."""
+        if not any(path == point or path.startswith(point + "/") for point in self.points[sid]):
+            return None
+        candidates, unplaceable = self.locate(sid, path)
+        return None if unplaceable or len(candidates) != 1 else next(iter(candidates))
+
+
+def inode_file(filesystems, row, mapped_name, size):
+    """The File path of one census inode and the name its mapped pages can be matched by."""
+    sid, root, notes = row["superblock"], row["btrfs_root"], filesystems.notes
+    fs = filesystems.names[sid]
+    if row["kind"] == "btrfs_metadata":
+        return (fs, Generated("<metadata>")), None
+    suffix = f" [{row['inode']}:{row['generation']}]"
+    if row["kind"] == "internal_shmem":
+        leaf = Generated(suffix[1:]) if mapped_name is None else Decorated(mapped_name, suffix)
+        return (fs, Generated(f"<{row['shmem_origin']}>"), leaf), None
+    path = row["path"]
+    name = None if path is None else path.rpartition("/")[2]
+    candidates, unplaceable = filesystems.locate(sid, path)
+    if not unplaceable and len(candidates) == 1:
+        source = next(iter(candidates))
+        notes["exact_inode_paths"][fs.name] += 1
+        notes["exact_inode_bytes"][fs.name] += size
+        file = (fs, *captured(*source[:-1]), Decorated(source[-1], suffix)) if source else (fs, Generated(suffix[1:]))
+        return file, name
+    prefix = (fs, Generated(f"Subvolume {root}")) if root is not None else (fs,)
+    notes["unplaced_inode_rows"][fs.name] += 1
+    notes["unplaced_inode_bytes"][fs.name] += size
+    if path is not None:
+        notes["unresolved_inode_bytes"][fs.name] += size
+        notes["unresolved_inode_paths"][fs.name] += 1
+    return (*prefix, Generated(UNRESOLVED_PATH.name + suffix, "remainder")), name
+
+
+def folio_facts(census, filesystems, mapped_names):
+    """Unmapped page cache by file, cgroup and state.
+
+    Mapped pages are left to the snapshot's pagemap join. ``mapped_names``
+    holds the snapshot's name of each mapped (superblock, inode), for inodes
+    the census has no path for.
+
+    Returns the facts and the census file of each listed (superblock, inode).
+    """
+    folios, page = census["folios"], census["page_size"]
+    cgroups = {int(ident): path for ident, path in folios["cgroups"].items()}
+    facts = []
+    files = defaultdict(list)
+
+    def add_rows(row, type_path, file):
+        shared = SHMEM if row["kind"] in ("shmem", "internal_shmem") else DISK
+        for cgroup, state, _, unmapped in row["rows"]:
+            if unmapped:
+                facts.append((shared, type_path, file, cgroup, cgroups.get(cgroup),
+                              folios["states"][state], unmapped * page))
+
+    types = dict(disk=DISK, btrfs_metadata=METADATA, buffers=BUFFERS, shmem=SHMEM, internal_shmem=SHMEM)
+    for row in folios["inodes"]:
+        key = row["superblock"], row["inode"]
+        file, name = inode_file(filesystems, row, mapped_names.get(key), sum(r[3] for r in row["rows"]) * page)
+        files[key].append((name, file))
+        add_rows(row, types[row["kind"]], file)
+    for row in folios["small"]:
+        parts = [filesystems.names[row["superblock"]]]
+        if row["kind"] == "btrfs_metadata":
+            parts.append(Generated("<metadata>"))
         else:
-            prefix = (names[sid], Generated(f"Subvolume {root}")) if root is not None else (names[sid],)
-            file = (*prefix, Generated("<unresolved path>" + suffix, "remainder"))
-            notes["unplaced_inode_rows"][names[sid].name] += 1
-            notes["unplaced_inode_bytes"][names[sid].name] += measured
-            if row["path"] is not None:
-                notes["unresolved_inode_bytes"][names[sid].name] += measured
-                notes["unresolved_inode_paths"][names[sid].name] += 1
-        key = DISK, file
-        part_rows = disk_parts[sid]
-        part_rows[key] = part_rows.get(key, 0) + measured
-        top[sid, root] += measured
-    for sid, sb in supers.items():
-        if sb["kind"] != "disk":
-            continue
-        fs = names[sid]
-        try:
-            meta = sb["btrfs_tree_pages_in_list"] * page
-            data = remaining(sb["pages"] * page, meta, f"{fs.name} page cache")
-            part_rows = disk_parts[sid]
-            part_rows[("Cached files", "Btrfs metadata"), (fs, Generated("<metadata>"))] = meta
-            roots = {int(root): pages * page for root, pages in sb["btrfs_roots"].items()}
-            roots[None] = remaining(data, sum(roots.values()), f"{fs.name} file data")
-            for root, size in roots.items():
-                prefix = (fs, Generated(f"Subvolume {root}")) if root is not None else (fs,)
-                label = fs.name if root is None else f"{fs.name} Subvolume {root}"
-                part_rows[DISK, (*prefix, UNIDENTIFIED)] = remaining(
-                    size, top[sid, root], f"{label} file data")
-        except BudgetExceeded as exc:
-            reject(notes, f"{fs.name} disk cache", exc.figures)
-        else:
-            disk.update(part_rows)
+            if row["btrfs_root"] is not None:
+                parts.append(Generated(f"Subvolume {row['btrfs_root']}"))
+            if row["shmem_origin"] is not None:
+                parts.append(Generated(f"<{row['shmem_origin']}>"))
+            parts.append(Generated(f"<{row['inodes']} smaller files>", "pruned", row["inodes"]))
+        add_rows(row, types[row["kind"]], tuple(parts))
+    return facts, files
+
+
+def snapshot_files(model, filesystems, census_files):
+    """Return a function giving a model File node its path under the census filesystem names."""
+    tree = next(d for d in model["dimensions"] if d["id"] == "file")["hierarchies"][0]
+    diagnostics = model["diagnostics"]
+    mapped = diagnostics["mapped_paths"]
+    roles = tree["role"] + [None] * (len(tree["name"]) - len(tree["role"]))
+
+    def part(node):
+        role = roles[node]
+        if role is None:
+            return Captured(tree["name"][node])
+        return Generated(tree["name"][node], role, tree["count"].get(str(node)))
+
+    def superblock(device):
+        return filesystems.devices.get(device)
+
+    def translate(node):
+        nodes = []
+        while node:
+            nodes.append(node)
+            node = tree["parent"][node]
+        nodes.reverse()
+        parts = tuple(map(part, nodes))
+        if not parts:
+            return parts
+        top = parts[0].name
+        sid = superblock(diagnostics["mapped_devices"].get(top))
+        if sid is None:
+            return parts
+        fs = filesystems.names[sid]
+        if str(nodes[-1]) in mapped:
+            _, inode, name = mapped[str(nodes[-1])]
+            base = name.removesuffix(" (deleted)").rpartition("/")[2]
+            same = [file for listed, file in census_files.get((sid, inode), ()) if listed in (None, base)]
+            if len(same) == 1:
+                return same[0]
+            if not name.startswith("/") or name.endswith(" (deleted)"):
+                return (fs, *parts[1:])
+            source = filesystems.place(sid, name)
+            leaf = Decorated(base, f" [{inode}]")
+            if source:
+                return (fs, *captured(*source[:-1]), Decorated(source[-1], f" [{inode}]"))
+            return (fs, UNRESOLVED_PATH, Decorated(name, leaf.suffix))
+        # A bucket of pruned files. Its directory is what can be placed.
+        depth = next((i for i in range(1, len(parts)) if parts[i].role is not None), len(parts))
+        if not top.startswith("/") or depth < len(parts) and parts[depth].role != "pruned":
+            return (fs, *parts[1:])
+        directory = "/".join([top.rstrip("/"), *(p.name for p in parts[1:depth])]) or "/"
+        source = filesystems.place(sid, directory)
+        if source is None:
+            return (fs, UNRESOLVED_PATH, *parts[1:])
+        return (fs, *captured(*source), *parts[depth:])
+
+    return translate
+
+
+def census_rows(census, notes):
+    """Directory and inode slab bytes by cache and file."""
+    census = normalize_source_json(census)
+    slab = defaultdict(dict)
+    filesystems = Filesystems(census["superblocks"], notes)
+    supers, names, locate = filesystems.supers, filesystems.names, filesystems.locate
 
     sizes = {cache: value["objsize"] for cache, value in census["slabs"]["slabinfo"][0].items()}
 
@@ -360,7 +459,7 @@ def census_rows(census, notes):
 
     for cache in notes["unknown_object_sizes"]:
         slab.setdefault(cache, {})
-    return disk, slab
+    return slab
 
 
 def census_notes():
@@ -387,6 +486,31 @@ def builder_blocks(model):
     return {block["source"]: block for block in blocks}
 
 
+def fit_cells(facts, budgets, names, notes):
+    """Accept the census rows of each (class, unit, state) cell that fit the snapshot's count.
+
+    Return the accepted rows and what each cell has left.
+    """
+    cells = defaultdict(list)
+    for shared, type_path, file, cgroup, path, state, size in facts:
+        unit = ("<root>",) if path == "/" else None if path is None else tuple(path[1:].split("/"))
+        cells[shared, unit, state, path if path is not None else f"cgroup {cgroup}"].append((type_path, file, size))
+    accepted = []
+    left = Counter(budgets)
+    for (shared, unit, state, label), rows in sorted(cells.items(), key=lambda item: (item[0][0], item[0][3],
+                                                                                     item[0][2])):
+        key = shared, unit, state
+        measured = sum(size for _, _, size in rows)
+        if measured > left[key]:
+            reject(notes, f"{names[shared]}, unit {label}, {state}",
+                   dict(check="unmapped pages of the unit and state", budget=left[key], census_sum=measured,
+                        excess=measured - left[key], units="bytes"))
+            continue
+        left[key] -= measured
+        accepted.extend((type_path, file, unit, state, size) for type_path, file, size in rows)
+    return accepted, +left
+
+
 def merge(model, census, census_date=None):
     check_model(model)
     blocks = builder_blocks(model)
@@ -394,33 +518,116 @@ def merge(model, census, census_date=None):
     if timestamp is None:
         raise ValueError("census has no captured_at timestamp; supply --census-date")
     date = parse_census_date(timestamp)
+    census = normalize_source_json(census)
+    if "folios" not in census:
+        raise ValueError("census has no folios section; run census.py with --folios")
     notes = census_notes()
-    disk, slab = census_rows(census, notes)
+    slab = census_rows(census, notes)
+    filesystems = Filesystems(census["superblocks"], notes)
     dimensions = {d["id"]: d for d in model["dimensions"]}
     type_tree = dimensions["type"]["hierarchies"][0]
-    file_tree = dimensions["file"]["hierarchies"][0]
+    old_file = dimensions["file"]["hierarchies"][0]
+
+    mapped_names = {}
+    for device, inode, name in model["diagnostics"]["mapped_paths"].values():
+        if device in filesystems.devices:
+            mapped_names[filesystems.devices[device], inode] = name.removesuffix(" (deleted)").rpartition("/")[2]
+    facts, census_files = folio_facts(census, filesystems, mapped_names)
+
+    file_tree = hierarchy("file", old_file["label"], old_file["key"], old_file["direct_label"])
+    file_nodes = {}
+    translate = snapshot_files(model, filesystems, census_files)
+    moved = {}
+
+    def file_node(path):
+        return intern_path(file_tree, file_nodes, path)
+
+    def move(node):
+        if node not in moved:
+            moved[node] = file_node(translate(node))
+        return moved[node]
+
     type_nodes = hierarchy_paths(type_tree)
-    file_nodes = hierarchy_index(file_tree)
     type_paths = {node: path for path, node in type_nodes.items()}
     new_type_nodes = hierarchy_index(type_tree)
 
-    def encode(type_path, file_path):
-        if type_path not in type_nodes:
-            if type_path != ("Cached files", "Btrfs metadata") or ("Cached files",) not in type_nodes:
-                raise ValueError(f"type hierarchy: missing builder path {type_path!r}")
-            node = intern_path(type_tree, new_type_nodes, (Generated("Btrfs metadata"),),
-                               parent=type_nodes["Cached files",])
-            type_nodes[type_path] = node
-            type_tree.setdefault("hints", {})[str(node)] = ["file"]
-        return type_nodes[type_path], intern_path(file_tree, file_nodes, file_path)
+    def type_node(path):
+        if path not in type_nodes:
+            if path[:-1] not in type_nodes:
+                raise ValueError(f"type hierarchy: missing builder path {path[:-1]!r}")
+            part = Generated(path[-1], "remainder" if path == UNKNOWN_CACHE else None)
+            node = intern_path(type_tree, new_type_nodes, (part,), parent=type_nodes[path[:-1]])
+            type_nodes[path] = node
+            type_paths[node] = path
+            if path in TYPE_HINTS:
+                type_tree.setdefault("hints", {})[str(node)] = TYPE_HINTS[path]
+            if path == UNKNOWN_CACHE:
+                type_tree.setdefault("notes", {})[str(node)] = REMAINDER_NOTE
+        return type_nodes[path]
 
     cache = blocks["Unmapped disk cache"]
-    disk, diff = fit_shared_budget(disk, cache["totals"], "Unmapped disk cache",
-                                   lambda key: f"{key[1][0].name} disk cache", notes)
-    rows = {encode(typ, file): (size, size) for (typ, file), size in disk.items() if size}
-    if any(diff):
-        rows[encode(DISK, (UNIDENTIFIED,))] = diff
-    cache["factors"][1] = make_factor(("type", "file"), rows)
+    for block in model["blocks"]:
+        for factor in block["factors"]:
+            if "file" in factor["dimensions"] and block is not cache:
+                i = factor["dimensions"].index("file")
+                factor["columns"][i] = [move(node) for node in factor["columns"][i]]
+
+    # Unmapped pages per (class, unit, state), as the snapshot counted them.
+    unit_paths = {node: path for path, node in hierarchy_paths(dimensions["unit"]["hierarchies"][0]).items()}
+    state_paths = {node: path[-1] for path, node in hierarchy_paths(dimensions["state"]["hierarchies"][0]).items()
+                   if path}
+    unit_nodes = {path: node for node, path in unit_paths.items()}
+    state_nodes = {name: node for node, name in state_paths.items()}
+    process_tree = dimensions["process"]["hierarchies"][0]
+    nobody = {value for value, node in enumerate(process_tree["leaf"]) if process_tree["name"][node] == "<none>"}
+    ram = hierarchy_paths(dimensions["location"]["hierarchies"][0])["RAM",]
+    budgets = Counter()
+    cells = {}  # The process column value of each cell's rows.
+    rows = {}
+
+    def add(table, key, fair, represented):
+        old = table.get(key, (0, 0))
+        table[key] = old[0] + fair, old[1] + represented
+
+    def budget(shared, unit, state, process, fair, represented):
+        if fair != represented:
+            raise ValueError("unmapped pages differ between the accountings")
+        key = shared, unit_paths[unit], state_paths[state]
+        budgets[key] += fair
+        cells[key] = process
+
+    # The disk block's mapped pages that pagemap did not show have no file.
+    unidentified = file_node((UNIDENTIFIED,))
+    for (location, unit, process, state), fair, represented in factor_rows(cache["factors"][0]):
+        if process in nobody:
+            budget(DISK, unit, state, process, fair, represented)
+        else:
+            add(rows, (type_node(DISK), location, unit, process, unidentified, state), fair, represented)
+
+    measured = {}
+    factor = blocks["Measured"]["factors"][0]
+    dims = factor["dimensions"]
+    t, u, p, st = (dims.index(dim) for dim in ("type", "unit", "process", "state"))
+    for key, fair, represented in factor_rows(factor):
+        if type_paths[key[t]] == SHMEM and key[p] in nobody:
+            budget(SHMEM, key[u], key[st], key[p], fair, represented)
+        else:
+            add(measured, key, fair, represented)
+
+    accepted, left = fit_cells(facts, budgets, {DISK: "disk cache", SHMEM: "in-memory files"}, notes)
+    nobody_value = min(nobody)
+    for type_path, file, unit, state, size in accepted:
+        table = measured if type_path == SHMEM else rows
+        add(table, (type_node(type_path), ram, unit_nodes[unit], nobody_value, file_node(file),
+                    state_nodes[state]), size, size)
+    for (shared, unit, state), size in left.items():
+        table = measured if shared == SHMEM else rows
+        type_path = SHMEM if shared == SHMEM else UNKNOWN_CACHE
+        add(table, (type_node(type_path), ram, unit_nodes[unit], cells[shared, unit, state], unidentified,
+                    state_nodes[state]), size, size)
+    dimension_ids = MODEL_FACTORS["Measured"][0]
+    cache["factors"] = [make_factor(dimension_ids, rows)]
+    blocks["Measured"]["factors"] = [make_factor(dimension_ids, measured)]
 
     slab_block = blocks["Slab"]
     unresolved_directory_bytes = 0
@@ -442,19 +649,22 @@ def merge(model, census, census_date=None):
                                           if file[-1] == UNRESOLVED_DIRECTORY)
         for file, size in files.items():
             if size:
-                rows[encode(typ, file)] = (size, size)
+                rows[type_node(typ), file_node(file)] = (size, size)
         if any(diff):
-            rows[encode(typ, (UNIDENTIFIED,))] = diff
+            rows[type_node(typ), unidentified] = diff
     slab_block["factors"][1] = make_factor(("type", "file"), rows)
-    census = normalize_source_json(census)
-    labels = superblock_labels(census["superblocks"])
-    for sb in census["superblocks"]:
-        if entry := file_nodes.get((0, labels[sb["superblock"]])):
+    for sid, sb in filesystems.supers.items():
+        if entry := file_nodes.get((0, filesystems.names[sid].name)):
             file_tree.setdefault("notes", {})[str(entry[1])] = superblock_note(sb)
+    file_tree.setdefault("notes", {})[str(unidentified)] = REMAINDER_NOTE
+    dimensions["file"]["hierarchies"][0] = file_tree
+    # The builder's records of mapped files name nodes of its File tree.
+    del model["diagnostics"]["mapped_paths"], model["diagnostics"]["mapped_devices"]
     dentry = hierarchy_paths(type_tree).get((*SLAB, "dentry"))
     if dentry is not None:
         type_tree.setdefault("hints", {})[str(dentry)] = ["file"]
-    description = f"cache census {date.isoformat()} (measured bytes)"
+    description = (f"cache census {date.isoformat()} (measured bytes); unmapped page cache from its page scan at "
+                   f"{parse_timestamp(census['folios']['started_at']):%H:%M}")
     if notes["unknown_object_sizes"]:
         description += "; unavailable census object sizes: " + ", ".join(sorted(notes["unknown_object_sizes"]))
     if notes["unresolved_inode_paths"] or notes["unresolved_directory_paths"]:

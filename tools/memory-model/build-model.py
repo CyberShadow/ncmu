@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from datetime import timezone
 import gzip
 import json
 import os
@@ -17,7 +18,7 @@ import numpy as np
 # Make the sibling module available when this script runs with python -I.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from model_schema import (
-    DIMENSIONS, MODEL_FACTORS, RAM, SWAP, Captured, Decorated, Generated, ancestor_at_top,
+    DIMENSIONS, MODEL_FACTORS, RAM, SHMEM_TYPE, SWAP, Captured, Decorated, Generated, ancestor_at_top,
     captured, check_model, display_path, dump_model, factor_rows, generated, hierarchy,
     hierarchy_node, hierarchy_paths, intern_path, make_factor, normalize_source_json, parse_timestamp,
 )
@@ -30,7 +31,7 @@ CHUNK = 1 << 20
 MASK = (1 << 55) - 1
 FREE, ANON, CACHE, SHMEM, SLAB, TABLES, SWAPCACHE, OTHER = range(8)
 KINDS = generated(
-    "Free", "Process memory (anonymous)", "Cached files", "In-memory files (tmpfs, shm)",
+    "Free", "Process memory (anonymous)", "Cached files", SHMEM_TYPE,
     "Object caches (slab)", "Page tables", "Swap cache", "Unexplained",
 )
 ZSWAP = Generated("Zswap pool (holds compressed swap)")
@@ -418,7 +419,7 @@ def vma_kind(name):
     return Generated("other anonymous")
 
 
-def snapshot(directory, threshold, stats, stage, crawled):
+def snapshot(directory, threshold, stats, stage, crawled, reading):
     kinds = KINDS
     labels = [(name,) for name in kinds]
     labels[FREE] += generated("Buddy allocator")
@@ -429,7 +430,7 @@ def snapshot(directory, threshold, stats, stage, crawled):
     file_types = {CACHE, SHMEM}
     eligible = {ANON, CACHE, SHMEM, SWAPCACHE, OTHER}
     globals_ = {r["path"]: r["text"] for r in records(directory / "global.jsonl.gz") if "text" in r}
-    mem = counters(globals_["/proc/meminfo"], 1024)
+    mem = counters(reading["meminfo"] if reading else globals_["/proc/meminfo"], 1024)
     zone = globals_["/proc/zoneinfo"]
     ranges = zone_ranges(zone, globals_["/proc/iomem"])
     pfns = PFNS
@@ -452,6 +453,8 @@ def snapshot(directory, threshold, stats, stage, crawled):
     rss = Counter()
     swap_refs = Counter()
     vmas = {}
+    mapped_paths = {}
+    mapped_devices = {}
 
     def file_value(identity, name):
         if identity not in file_paths:
@@ -470,7 +473,6 @@ def snapshot(directory, threshold, stats, stage, crawled):
     charge = np.empty(pfns, dtype=np.int32)
     kind = np.empty(pfns, dtype=np.uint8)
     state = np.zeros(pfns, dtype=np.uint8)
-    reclassified = 0
     for start in range(0, pfns, chunk):
         s = slice(start, start + chunk)
         w, ids = flags[s], raw_charge[s]
@@ -480,7 +482,6 @@ def snapshot(directory, threshold, stats, stage, crawled):
         charge[s] = index
         k = classify(w)
         anon_swap = (k == SWAPCACHE) & flag(w, 12) & (count[s] > 0)
-        reclassified += int(anon_swap.sum())
         k[anon_swap] = ANON
         kind[s] = k
         is_file = (k == CACHE) | (k == SHMEM)
@@ -504,6 +505,9 @@ def snapshot(directory, threshold, stats, stage, crawled):
         if pfn.size * PAGE >= threshold:
             vmas[f"{pid}:{lo:x}"] = {"path": name, "dev_inode": identity,
                                      "file_offset_bytes": offset, "smaps_bytes": smaps}
+        # A file page no process mapped at the page scan is unmapped, whatever
+        # pagemap saw of it earlier.
+        pfn = pfn[(count[pfn] > 0) | ~np.isin(kind[pfn], (CACHE, SHMEM))]
         unique, first = np.unique(pfn, return_index=True)
         owned = (owners[unique] & 0x7fffffff == pid) & ~seen[unique]
         seen[unique[owned]] = True
@@ -523,6 +527,9 @@ def snapshot(directory, threshold, stats, stage, crawled):
                 file = UNKNOWN
                 if identity[1]:
                     file = file_value(identity, name)
+                    device = f"{os.major(identity[0])}:{os.minor(identity[0])}"
+                    mapped_paths[display_path(file)] = [device, identity[1], name]
+                    mapped_devices[file[0].name] = device
                     fresh = unique[(kind[unique] == k) & ~file_seen[unique]]
                     file_seen[fresh] = True
                     mapped_files[k, identity] += fresh.size * PAGE
@@ -549,7 +556,7 @@ def snapshot(directory, threshold, stats, stage, crawled):
         obs, later = observed[s], count[s]
         cells = kind[s].astype(np.int32) * cell_count + charge[s] * len(STATES) + state[s]
         physical += pack(cells, physical.size).reshape(shape)
-        none = (obs == 0) & (later == 0)
+        none = (later == 0) & ((obs == 0) | np.isin(kind[s], (CACHE, SHMEM)))
         unmapped += pack(cells[none], physical.size).reshape(shape)
         missing = later > obs
         unseen = PAGE * (1 - obs[missing] / later[missing])
@@ -606,13 +613,20 @@ def snapshot(directory, threshold, stats, stage, crawled):
         generated("Kernel", "Graphics driver (GPU)"): (mem["GPUActive"], "gpu"),
         generated("Kernel", "Huge page pool"): (mem["Hugetlb"], "hugetlb"),
     }
-    budgets = {FREE: mem["MemFree"], ANON: mem["AnonPages"],
-               CACHE: mem["Cached"] - mem["Shmem"], SHMEM: mem["Shmem"],
-               SWAPCACHE: max(0, mem["SwapCached"] - reclassified * PAGE)}
+    # The page scan is one near-instant inventory, and the census and pagemap
+    # join onto it. It sizes the classes it tells apart, and meminfo the rest.
+    budgets = {k: int(physical[k].sum()) * PAGE for k in (FREE, ANON, CACHE, SHMEM, SWAPCACHE)}
+    # meminfo's figure for a scanned class, to show how far the two disagree.
+    claims = {FREE: ("MemFree", mem["MemFree"]), ANON: ("AnonPages", mem["AnonPages"]),
+              CACHE: ("Cached + Buffers - Shmem", mem["Cached"] + mem["Buffers"] - mem["Shmem"]),
+              SHMEM: ("Shmem", mem["Shmem"])}
+    stats["scan_vs_meminfo"] = {
+        kinds[k].name: dict(scan_bytes=budgets[k], meminfo_bytes=claimed, meminfo_fields=fields)
+        for k, (fields, claimed) in claims.items()
+    }
     extras = {
         (kinds[FREE], Generated("held by per-CPU lists")): pcp,
         generated("Reserved at boot"): reserve,
-        (kinds[CACHE], Generated("Block device buffers")): mem["Buffers"],
     }
     budgets[OTHER] = mem["MemTotal"] + reserve - (
         sum(budgets.values()) + sum(extras.values()) + mem["Zswap"] + sum(n for n, _ in kernel.values()))
@@ -781,6 +795,8 @@ def snapshot(directory, threshold, stats, stage, crawled):
         "groups": {r["path"]: {"inode": r["inode"], "counters": r["files"]} for r in groups},
         "resident_vmas": vmas,
     })
+    stats["mapped_paths"] = mapped_paths
+    stats["mapped_devices"] = mapped_devices
     for pid, process in processes.items():
         del process["rollup"], process["page_table_bytes"], process["stack_bytes"]
         process.update(rss_bytes=rss[pid], swap_ref_bytes=swap_refs[pid])
@@ -873,7 +889,20 @@ def prune(blocks, paths, threshold):
     return replacement
 
 
-def encode_blocks(blocks, processes, threshold):
+def scan_notes(comparison, time):
+    """Explain each scanned class by what meminfo said about it."""
+    def size(bytes_):
+        return f"{bytes_ / 2 ** 30:,.1f} GiB"
+
+    when = parse_timestamp(time).astimezone(timezone.utc)
+    return {
+        (name,): (f"Sized from the physical page scan: {size(row['scan_bytes'])}. /proc/meminfo at "
+                  f"{when:%H:%M} UTC said {size(row['meminfo_bytes'])} ({row['meminfo_fields']}).")
+        for name, row in comparison.items()
+    }
+
+
+def encode_blocks(blocks, processes, threshold, notes={}):
     names = process_paths(processes)
     paths = {dim: {dim: {}} for dim in ("type", "file")}
     paths["process"] = {
@@ -924,8 +953,9 @@ def encode_blocks(blocks, processes, threshold):
         if unowned := nodes[name].get((0, UNOWNED[0].name)):
             trees[name]["notes"] = {str(unowned[1]): UNOWNED_NOTE}
     type_nodes = hierarchy_paths(trees["type"])
-    if cached := type_nodes.get(display_path((*VMALLOC, CACHED_STACKS))):
-        trees["type"]["notes"] = {str(cached): CACHED_STACKS_NOTE}
+    notes = notes | {display_path((*VMALLOC, CACHED_STACKS)): CACHED_STACKS_NOTE}
+    if present := {str(type_nodes[path]): note for path, note in notes.items() if path in type_nodes}:
+        trees["type"]["notes"] = present
     trees["type"]["hints"] = {str(type_nodes[display_path(path)]): hints for path, hints in (
         ((KINDS[CACHE], Generated("File data")), ["file", "unit"]),
         ((KINDS[CACHE], Generated("Btrfs metadata")), ["file"]),
@@ -942,7 +972,8 @@ def encode_blocks(blocks, processes, threshold):
     return dimensions, encoded
 
 
-def build(directory, threshold, captured_at, crawled=True):
+def build(directory, threshold, captured_at, crawled=True, reading=None):
+    """``reading`` holds the meminfo taken nearest the page scan, where the capture has one."""
     diagnostics = {}
     last = time.monotonic()
 
@@ -952,8 +983,14 @@ def build(directory, threshold, captured_at, crawled=True):
         print(f"{name}: {now - last:.3f}s", file=sys.stderr, flush=True)
         last = now
 
-    tables = snapshot(directory, threshold, diagnostics, stage, crawled)
-    dimensions, blocks = encode_blocks(make_blocks(tables), tables["processes"], threshold)
+    tables = snapshot(directory, threshold, diagnostics, stage, crawled, reading)
+    diagnostics["meminfo_read_at"] = reading["time"] if reading else captured_at
+    dimensions, blocks = encode_blocks(make_blocks(tables), tables["processes"], threshold,
+                                       scan_notes(diagnostics["scan_vs_meminfo"], diagnostics["meminfo_read_at"]))
+    file_nodes = hierarchy_paths(next(d["hierarchies"][0] for d in dimensions if d["id"] == "file"))
+    # The census merge renames mapped files by their filesystem and inode.
+    diagnostics["mapped_paths"] = {str(file_nodes[path]): identity
+                                   for path, identity in diagnostics["mapped_paths"].items() if path in file_nodes}
     location = next(d["hierarchies"][0] for d in dimensions if d["id"] == "location")
     totals = defaultdict(Counter)
     for block in blocks:
@@ -985,6 +1022,7 @@ def main():
         if args.captured_at is not None:
             parse_timestamp(args.captured_at)
         crawled = True
+        reading = None
         if manifest.exists():
             with manifest.open(encoding="utf-8") as stream:
                 recorded = normalize_source_json(json.load(stream))
@@ -992,13 +1030,16 @@ def main():
             parse_timestamp(captured_at)
             # Only a capture run with --skip-crawl has no files.jsonl.gz.
             crawled = not recorded["sections"]["file_cache"]["skipped"]
+            # Captures made before sections recorded their readings have only
+            # the meminfo taken at the start.
+            reading = recorded["sections"]["physical"].get("before")
         elif args.captured_at is not None:
             captured_at = args.captured_at
         else:
             parser.error("snapshot has no manifest.json; supply --captured-at")
     except ValueError as exc:
         parser.error(f"invalid capture start: {exc}")
-    model = build(args.snapshot, args.threshold, captured_at, crawled)
+    model = build(args.snapshot, args.threshold, captured_at, crawled, reading)
     start = time.monotonic()
     with gzip.open(args.output, "wt", encoding="utf-8", compresslevel=4) as stream:
         dump_model(model, stream)
