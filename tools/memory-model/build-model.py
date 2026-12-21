@@ -319,10 +319,10 @@ def process_paths(processes):
     }
 
 
-def load_files(directory, mounts, mount_paths):
+def load_files(directory, mounts, mount_paths, crawled):
     files = {}
     repeated = 0
-    for row in records(directory / "files.jsonl.gz", truncated=True):
+    for row in records(directory / "files.jsonl.gz", truncated=True) if crawled else ():
         key = row["dev"], row["inode"]
         old = files.get(key)
         if old is not None:
@@ -418,7 +418,7 @@ def vma_kind(name):
     return Generated("other anonymous")
 
 
-def snapshot(directory, threshold, stats, stage):
+def snapshot(directory, threshold, stats, stage, crawled):
     kinds = KINDS
     labels = [(name,) for name in kinds]
     labels[FREE] += generated("Buddy allocator")
@@ -446,7 +446,7 @@ def snapshot(directory, threshold, stats, stage):
         return units[unit], STATES[state]
 
     mounts, mount_paths, tmpfs = mount_tables(globals_["/proc/self/mountinfo"])
-    files, file_paths, repeats = load_files(directory, mounts, mount_paths)
+    files, file_paths, repeats = load_files(directory, mounts, mount_paths, crawled)
     processes = load_processes(directory)
     procs = {pid: captured(str(pid)) for pid in processes}
     rss = Counter()
@@ -942,7 +942,7 @@ def encode_blocks(blocks, processes, threshold):
     return dimensions, encoded
 
 
-def build(directory, threshold, captured_at):
+def build(directory, threshold, captured_at, crawled=True):
     diagnostics = {}
     last = time.monotonic()
 
@@ -952,7 +952,7 @@ def build(directory, threshold, captured_at):
         print(f"{name}: {now - last:.3f}s", file=sys.stderr, flush=True)
         last = now
 
-    tables = snapshot(directory, threshold, diagnostics, stage)
+    tables = snapshot(directory, threshold, diagnostics, stage, crawled)
     dimensions, blocks = encode_blocks(make_blocks(tables), tables["processes"], threshold)
     location = next(d["hierarchies"][0] for d in dimensions if d["id"] == "location")
     totals = defaultdict(Counter)
@@ -984,17 +984,21 @@ def main():
     try:
         if args.captured_at is not None:
             parse_timestamp(args.captured_at)
+        crawled = True
         if manifest.exists():
             with manifest.open(encoding="utf-8") as stream:
-                captured_at = normalize_source_json(json.load(stream)).get("start")
+                recorded = normalize_source_json(json.load(stream))
+            captured_at = recorded.get("start")
             parse_timestamp(captured_at)
+            # Only a capture run with --skip-crawl has no files.jsonl.gz.
+            crawled = not recorded["sections"]["file_cache"]["skipped"]
         elif args.captured_at is not None:
             captured_at = args.captured_at
         else:
             parser.error("snapshot has no manifest.json; supply --captured-at")
     except ValueError as exc:
         parser.error(f"invalid capture start: {exc}")
-    model = build(args.snapshot, args.threshold, captured_at)
+    model = build(args.snapshot, args.threshold, captured_at, crawled)
     start = time.monotonic()
     with gzip.open(args.output, "wt", encoding="utf-8", compresslevel=4) as stream:
         dump_model(model, stream)
