@@ -234,6 +234,36 @@ unittest // The root splits into RAM and Swap, and RAM pins Location.
     assert(user.places[Accounting.fair][Place.swap] == 300 && swap.bytes[0] == 800);
 }
 
+unittest // A node holding only its own bytes has no level of its own in that dimension.
+{
+    auto engine = new Engine(fixture());
+    // user.slice has a child unit, but none of its cached bytes are in it.
+    auto user = namedChild(engine, engine.root(), HierarchyId.unit, "user.slice");
+    assert(!engine.exhausted(user, HierarchyId.unit));
+    auto cached = namedChild(engine, engine.root(), HierarchyId.type, "Cached files");
+    auto cachedUser = namedChild(engine, cached, HierarchyId.unit, "user.slice");
+    assertExhausted(engine, cachedUser, HierarchyId.unit);
+    // The same for a process whose children hold none of the heap.
+    auto memory = namedChild(engine, engine.root(), HierarchyId.type, "Process memory (anonymous)");
+    auto heap = namedChild(engine, memory, HierarchyId.type, "heap");
+    auto shell = namedChild(engine, heap, HierarchyId.process, "shell (10)");
+    assertExhausted(engine, shell, HierarchyId.process);
+}
+
+unittest // A directory holding only its own File bytes is a leaf.
+{
+    auto model = fixture();
+    auto file = &model.hierarchies[HierarchyId.file];
+    auto directory = cast(uint) file.names.countUntil("documents");
+    foreach (ref value; model.blocks[0].factors[0].columns[DimensionId.file])
+        if (file.parents[value] == directory)
+            value = directory;
+
+    auto engine = new Engine(model);
+    auto mount = namedChild(engine, engine.root(), HierarchyId.file, "/");
+    assertExhausted(engine, namedChild(engine, mount, HierarchyId.file, "documents"), HierarchyId.file);
+}
+
 unittest // The direct child uses the hierarchy's configured display label.
 {
     auto model = fixture();

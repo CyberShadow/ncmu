@@ -275,13 +275,14 @@ def split_cycling(binary, fixture):
             assert line.rstrip().endswith(f"Cached files ▸ by {dimension}"), screen.display
             assert line[47] == "▏", screen.display
         # The new split opens past its own rows into the free space.
+        # A unit holding only its own cached bytes has nothing below it.
         terminal.tree_row("user.slice")
-        terminal.tree_row("<direct>")
+        assert not any(name_text(line[57:]).endswith("<direct>") for line in screen.display[8:-6])
         terminal.tree_row("Kernel")
         terminal.key(b"*")
         row, line = terminal.tree_row("Cached files")
         assert line[47] == "▏", screen.display
-        terminal.tree_row("<direct>")
+        terminal.tree_row("user.slice")
         terminal.tree_row("more")
         assert not any(name_text(line[57:]).endswith("Kernel") for line in screen.display[8:-6])
         terminal.quit()

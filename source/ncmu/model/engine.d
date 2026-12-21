@@ -58,6 +58,8 @@ final class Node
 
     package ChildList[hierarchyCount] lists;
     package bool[hierarchyCount] grouped;
+    /// Splits that would only repeat the node as its own direct child.
+    package bool[hierarchyCount] redundant;
 }
 
 final class Engine
@@ -90,13 +92,23 @@ final class Engine
         prepareColours();
         preparePlaces();
         summarize(rootNode);
-        if (ranked.length && !exhausted(rootNode, palette))
+        if (ranked.length && !pinned(rootNode, palette))
             cacheChildren(rootNode, palette, ranked);
     }
 
     Node root() { return rootNode; }
 
-    bool exhausted(const Node node, HierarchyId hierarchy) const
+    /// Whether splitting the node by the hierarchy would tell nothing more.
+    bool exhausted(Node node, HierarchyId hierarchy)
+    {
+        if (pinned(node, hierarchy))
+            return true;
+        children(node, hierarchy);
+        return node.redundant[hierarchy];
+    }
+
+    // The constraints alone leave nothing to split.
+    private bool pinned(const Node node, HierarchyId hierarchy) const
     {
         auto constraint = node.constraints[hierarchy];
         auto h = &model.hierarchies[hierarchy];
@@ -195,7 +207,7 @@ final class Engine
     {
         if (node.grouped[hierarchy])
             return node.lists[hierarchy];
-        if (exhausted(node, hierarchy))
+        if (pinned(node, hierarchy))
             return ChildList.init;
         return cacheChildren(node, hierarchy, group(node, hierarchy));
     }
@@ -204,6 +216,11 @@ final class Engine
     {
         node.grouped[hierarchy] = true;
         ChildList result;
+        if (grouped.length == 1 && grouped[0].step.kind == StepKind.direct)
+        {
+            node.redundant[hierarchy] = true;
+            return node.lists[hierarchy] = result;
+        }
         foreach (child; grouped)
         {
             summarize(child);

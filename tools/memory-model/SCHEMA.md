@@ -264,6 +264,8 @@ has a remainder role. The other placement nodes have null roles.
 Location column values point to `RAM` or to a Swap placement child.
 
 A direct child exhausts its hierarchy because its constraint is exact.
+A node whose only child would be its direct child is exhausted as well,
+since that level would only repeat it.
 A terminal node also exhausts its hierarchy, even if it is a pruned
 bucket covering several column values. There is no direct child under a
 terminal node. A hierarchy also exhausts a constraint whose subtree

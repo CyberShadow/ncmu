@@ -719,9 +719,9 @@ unittest // A re-split or newly opened row expands into the free rows, leaving o
     auto cache = view.select("Cached files");
     auto others = view.rows.map!(row => row.key)
         .filter!(key => !key.startsWith(cache.key ~ '\x1f')).array;
-    view.split(cache, HierarchyId.unit);
-    auto user = view.rows.find!(row => row.name == "user.slice" && row.parent is cache)[0];
-    assert(user.marker == Marker.expanded);
+    view.split(cache, HierarchyId.file);
+    auto mount = view.rows.find!(row => row.name == "/" && row.parent is cache)[0];
+    assert(mount.marker == Marker.expanded);
     auto current = view.rows.map!(row => row.key).array;
     foreach (key; others)
         assert(current.canFind(key), key);

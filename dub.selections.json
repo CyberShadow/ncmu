@@ -1,7 +1,7 @@
 {
-  "fileVersion": 1,
-  "versions": {
-    "ae": "0.0.3928",
-    "ncurses": "1.0.0"
-  }
+	"fileVersion": 1,
+	"versions": {
+		"ae": "0.0.3928",
+		"ncurses": "1.0.0"
+	}
 }
