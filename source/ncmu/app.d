@@ -113,7 +113,6 @@ int run(Model model, ColorMode mode)
                             if (auto node = state.splitTarget(rows))
                                 rearrange = state.split(node, state.splitForKey(key), geometry.listHeight);
                         continue;
-                    case 's': state.toggleTotal(); rearrange = true; continue;
                     case 'a': state.toggleAccounting(); rearrange = true; continue;
                     case 'c': state.cycleColour(); rearrange = true; continue;
                     case 'j', KEY_DOWN: action = Navigate.down; break;

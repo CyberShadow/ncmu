@@ -53,6 +53,7 @@ final class Node
     Part[] parts;
     Bytes bytes;
     long[slotCount][2] comp;
+    long[Place.max + 1][2] places;
     size_t[2] siblingIndex;
 
     package ChildList[hierarchyCount] lists;
@@ -62,16 +63,15 @@ final class Node
 final class Engine
 {
     const Model model;
-    Total total;
     Palette palette;
     private Node rootNode;
     private Slot[] valueSlots;
     private Slot[] commonSlots;
+    private Place[] commonPlaces;
 
-    this(const Model model, Total total = Total.ram, HierarchyId palette = HierarchyId.type)
+    this(const Model model, HierarchyId palette = HierarchyId.type)
     {
         this.model = model;
-        this.total = total;
         auto initial = new Node;
         initial.parts.length = model.blocks.length;
         foreach (i, ref block; model.blocks)
@@ -82,28 +82,13 @@ final class Engine
         }
 
         rootNode = initial;
-        if (total == Total.ram)
-        {
-            foreach (node; group(initial, HierarchyId.location))
-                if (node.step.node == model.ram && node.step.kind == StepKind.value)
-                    rootNode = node;
-            if (rootNode is initial)
-            {
-                rootNode = new Node;
-                rootNode.parts.length = model.blocks.length;
-            }
-            rootNode.parent = null;
-            rootNode.step = Step(HierarchyId.location, model.ram);
-            rootNode.key = "";
-            rootNode.constraints[HierarchyId.location] = Constraint(model.ram);
-        }
-        rootNode.name = total == Total.ram ? "RAM" : "RAM + swap";
+        rootNode.name = "RAM + swap";
         Node[] ranked;
         if (palette != HierarchyId.type)
-            ranked = total == Total.ram && palette == HierarchyId.location
-                ? [rootNode] : group(rootNode, palette);
+            ranked = group(rootNode, palette);
         this.palette = makePalette(model.hierarchies[palette], palette, ranked);
         prepareColours();
+        preparePlaces();
         summarize(rootNode);
         if (ranked.length && !exhausted(rootNode, palette))
             cacheChildren(rootNode, palette, ranked);
@@ -437,8 +422,63 @@ final class Engine
         }
     }
 
+    private Place placeOf(uint value) const
+    {
+        auto location = &model.hierarchies[HierarchyId.location];
+        return location.ancestor(location.valueNode(value), 1) == model.ram ? Place.ram : Place.swap;
+    }
+
+    // A block claimed by another factor has a known place only if all its rows share it.
+    private void preparePlaces()
+    {
+        commonPlaces.length = model.blocks.length;
+        foreach (i, ref block; model.blocks)
+        {
+            auto factor = &block.factors[block.owner[DimensionId.location]];
+            bool[2] seen;
+            foreach (row, value; factor.columns[DimensionId.location])
+                if (factor.bytes(row) != Bytes.init)
+                    seen[placeOf(value)] = true;
+            commonPlaces[i] = seen[Place.ram] == seen[Place.swap] ? Place.unknown
+                : seen[Place.ram] ? Place.ram : Place.swap;
+        }
+    }
+
+    private void summarizePlaces(Node node)
+    {
+        foreach (i, part; node.parts)
+        {
+            if (part.bytes == Bytes.init)
+                continue;
+            auto block = &model.blocks[i];
+            auto owner = block.owner[DimensionId.location];
+            auto factor = &block.factors[owner];
+            if (part.claimed && part.factor != owner)
+            {
+                foreach (a; 0 .. part.bytes.length)
+                    node.places[a][commonPlaces[i]] += part.bytes[a];
+                continue;
+            }
+            void add(size_t row)
+            {
+                if (factor.bytes(row) == Bytes.init)
+                    return;
+                auto place = placeOf(factor.columns[DimensionId.location][row]);
+                node.places[Accounting.fair][place] += factor.fair[row];
+                node.places[Accounting.represented][place] += factor.represented[row];
+            }
+            if (part.claimed)
+                foreach (row; part.rows)
+                    add(row);
+            else
+                foreach (row; 0 .. factor.fair.length)
+                    add(row);
+        }
+    }
+
     private void summarize(Node node)
     {
+        summarizePlaces(node);
         auto dim = model.hierarchies[palette.hierarchy].dimension;
         foreach (i, part; node.parts)
         {

@@ -6,7 +6,7 @@ import std.exception : enforce;
 import std.string : join, startsWith;
 
 import ncmu.model.engine : Node, StepKind;
-import ncmu.model.model : Accounting, Bytes, DimensionId, HierarchyId, Model, Role, Total, displayText;
+import ncmu.model.model : Accounting, Bytes, DimensionId, HierarchyId, Model, Place, Role, displayText;
 import ncmu.model.palette;
 import ncmu.model.palette : TypeInfo;
 import ncmu.ui.cells : Attr, Cell, CellBuffer, displayPrefix, displayWidth, wrapText;
@@ -188,7 +188,6 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
         frame.hits ~= Hit(tabX, 2, length, 1, action);
         tabX = min(width, tabX + length + 2);
     }
-    toggle(state.engine.total == Total.ram ? "s [RAM] RAM+swap" : "s RAM [RAM+swap]", Action.total);
     toggle(state.accounting == Accounting.fair ? "a [Fair] Represented" :
         "a Fair [Represented]", Action.accounting);
     toggle("c Colour: " ~ displayText(model.hierarchies[palette.hierarchy].label), Action.colour);
@@ -339,6 +338,20 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
     line(shares ~ (displayWidth(shares ~ " parent") <= content ? " parent" : " par."));
     if (node !is null)
     {
+        auto places = node.places[state.accounting];
+        metric("In RAM:", places[Place.ram]);
+        metric("Swapped:", places[Place.swap]);
+        if (places[Place.unknown])
+            metric("Unplaced:", places[Place.unknown]);
+        auto placement = node.constraints[HierarchyId.location].node;
+        if (node.parent is null)
+            paragraph("RAM plus swapped data at its original size. " ~
+                "The zswap pool under RAM holds the compressed part of it.");
+        else if (placement != 0 && placement != model.ram)
+            paragraph("Swapped data, counted at its size before compression.");
+        if (model.hierarchies[HierarchyId.location].names[placement] == "Compressed in RAM")
+            paragraph("The RAM that holds it is the zswap pool, listed under RAM.");
+
         metric("Fair:", node.bytes[Accounting.fair]);
         metric("Represented:", node.bytes[Accounting.represented]);
 
@@ -396,7 +409,8 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
             if (state.isActiveOverride(node))
                 text ~= " (set here)";
             else if (split != inherited)
-                text ~= " (continued from Type)";
+                text ~= inherited == HierarchyId.location
+                    ? " (follows Location)" : " (continued from Type)";
             paragraph(text);
         }
 
@@ -433,7 +447,10 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
             case "Cached files": paragraph("Files and filesystem metadata kept in RAM to speed up access."); break;
             case "Process memory (anonymous)": paragraph("Process memory without a backing file, including stacks and heaps."); break;
             case "Kernel": paragraph("Memory used by the kernel for its own data and structures."); break;
-            case "Compressed swap (zswap)": paragraph("Swapped pages compressed and kept in RAM."); break;
+            case "Zswap pool (holds compressed swap)":
+                paragraph("RAM holding the compressed copies of swapped pages. " ~
+                    "Swap counts the same pages at their original size.");
+                break;
             case "In-memory files (tmpfs, shm)": paragraph("Temporary files and shared memory stored in RAM."); break;
             case "Free": paragraph("RAM currently unused."); break;
             case "Reserved at boot": paragraph("RAM reserved at boot and unavailable for normal allocations."); break;
@@ -487,12 +504,13 @@ private string[] helpLines(int width, ref const ViewState state, const Model mod
         "Esc / Backspace / q    Return to the last root",
         "1–7    Split by " ~ splitButtons.join(" · "),
         "Tab / Shift-Tab    Next or previous split of the selected row",
-        "s    Toggle RAM / RAM + swap",
         "a    Toggle fair share / represented",
         "c    Cycle colouring dimension",
         "i    Toggle panel       Ctrl-L    Redraw       q    Quit at the top",
         "? / F1    Open help",
         "",
+        "The total is RAM plus swapped data at its original size. " ~
+            "The zswap pool under RAM holds the compressed part.",
         "Bars share the view root's scale. Grey marks the parent span in 256-colour mode.",
         "Colours show composition in the colouring dimension. Hatching marks uncertain bytes.",
         "▸ by … on an expanded row names how its children are grouped.",

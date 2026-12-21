@@ -168,11 +168,13 @@ def navigation(binary, fixture):
         terminal.frame()
         screen = terminal.screen
         buttons = screen.display[1]
-        assert "[1 Type]" in buttons, buttons
-        assert screen.buffer[1][buttons.index("[1 Type]")].bg == "3a3a3a"
-        assert screen.display[3].strip().startswith("RAM ")
+        assert "[2 Location]" in buttons, buttons
+        assert screen.buffer[1][buttons.index("[2 Location]")].bg == "3a3a3a"
+        assert screen.display[3].strip().startswith("RAM + swap ")
         assert screen.display[8][47] == "▏", screen.display[8]
-        assert name_text(screen.display[8][57:]).endswith("RAM"), screen.display[8]
+        assert name_text(screen.display[8][57:]).endswith("RAM + swap"), screen.display[8]
+        terminal.tree_row("Cached files")
+        terminal.tree_row("Swap")
 
         terminal.key(b"3")
         terminal.tree_row("user.slice")
@@ -193,22 +195,20 @@ def navigation(binary, fixture):
         assert "[6 File]•" in screen.display[1]
         terminal.key(b"q")
         row, line = terminal.tree_row("File data")
-        assert name_text(screen.display[8]).endswith("RAM") and line[47] == "▏", screen.display
+        assert name_text(screen.display[8]).endswith("RAM + swap") and line[47] == "▏", screen.display
         terminal.key(HOME)
 
-        terminal.key(b"s")
         terminal.key(b"2")
-        terminal.tree_row("Swap")
-        terminal.key(b"s")
-        assert "[2 Location]" not in screen.display[1]
-        assert not any(name_text(line[57:]).endswith(" Swap") for line in screen.display[8:-6])
-        terminal.key(b"s")
-        terminal.tree_row("Swap")
+        terminal.select("Swap")
+        assert "Swapped data, counted at its size" in terminal.panel(), terminal.panel()
+        terminal.key(b"l")
+        terminal.tree_row("Compressed in RAM")
+        terminal.tree_row("On swap device")
+        terminal.key(HOME)
         assert "RAM + swap" in screen.display[0]
         terminal.key(b"c")
         legend = "\n".join(screen.display[-5:-2])
         assert all(label in legend for label in ("RAM", "Swap")), legend
-        terminal.key(b"s")
 
         terminal.key(b"4")
         terminal.select("shell (10)")
@@ -222,13 +222,13 @@ def navigation(binary, fixture):
         terminal.key(b"l")
         terminal.select("editor (11)")
         panel = terminal.panel()
-        for metric in ("Fair: 13.2 KiB", "Represented: 12.4 KiB", "RSS: 1.56 KiB"):
+        for metric in ("Fair: 13.7 KiB", "Represented: 12.8 KiB", "RSS: 1.56 KiB"):
             assert metric in panel, panel
 
         terminal.key(b"?")
         assert screen.display[0].strip() == "ncmu Help"
         help_text = " ".join(" ".join(screen.display).split())
-        for control in ("1–7 Split", "s Toggle RAM", "a Toggle fair share", "c Cycle colouring"):
+        for control in ("1–7 Split", "a Toggle fair share", "c Cycle colouring"):
             assert control in help_text, help_text
         terminal.key(b"\x1b")
 
@@ -267,7 +267,7 @@ def split_cycling(binary, fixture):
     with run(binary, fixture) as terminal:
         terminal.frame()
         screen = terminal.screen
-        assert screen.display[8].rstrip().endswith("RAM ▸ by type"), screen.display[8]
+        assert screen.display[8].rstrip().endswith("RAM + swap ▸ by location"), screen.display[8]
         terminal.select("Cached files")
         for key, dimension in ((b"\t", "unit"), (b"\t", "process"), (SHIFT_TAB, "unit")):
             terminal.key(key)
@@ -317,7 +317,7 @@ def kernel_size(binary, fixture):
         terminal.frame()
         assert terminal.screen.display[0].startswith("Window too small")
         terminal.resize(60, 16)
-        assert terminal.screen.display[3].strip().startswith("RAM ")
+        assert terminal.screen.display[3].strip().startswith("RAM + swap ")
         terminal.quit()
 
 
@@ -335,7 +335,7 @@ def resize_keeps_scrolled_rows(binary, fixture):
         terminal.frame()
         terminal.key(END)
         selected = terminal.screen.display[3].split()
-        assert selected[1] == "›", selected
+        assert selected[3] == "›", selected
         terminal.resize(60, 16)
         assert terminal.screen.display[3].split() == selected
         assert any(line[14] == "▏" for line in terminal.screen.display[7:-6])

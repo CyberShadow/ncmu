@@ -25,6 +25,9 @@ measured = {
     (generated("Free", "Buddy allocator"), RAM, NA, NONE, NONE, NA): (1400, 1400),
     ((*generated("Kernel", "Object caches (slab)"), Captured("dentry")), RAM, NA, NONE, UNKNOWN, NA): (800, 800),
     (generated("Logical swap"), generated("Swap", "On swap device"), captured("user.slice"), captured("10"), UNKNOWN, NA): (300, 300),
+    (generated("Logical swap"), generated("Swap", "Compressed in RAM"), captured("system.slice"), captured("11"),
+     UNKNOWN, NA): (500, 500),
+    ((builder["ZSWAP"],), RAM, captured("system.slice"), NONE, NONE, NA): (100, 100),
 }
 for i in range(300):
     name = f"document-{i:03}"

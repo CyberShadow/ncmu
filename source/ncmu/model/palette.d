@@ -30,7 +30,7 @@ enum Color SELECTED_PARENT_SPAN = Color(240, 0);
 immutable TypeInfo[] typePalette = [
     TypeInfo("Btrfs metadata", Color(69, 4), false, "Btrfs metadata"),
     TypeInfo("Cached files", Color(80, 6), false, "Cached files"),
-    TypeInfo("Compressed swap (zswap)", Color(211, 5), false, "Zswap"),
+    TypeInfo("Zswap pool (holds compressed swap)", Color(211, 5), false, "Zswap pool"),
     TypeInfo("Free", Color(103, 7), false, "Free"),
     TypeInfo("In-memory files (tmpfs, shm)", Color(185, 3), false, "In-memory files"),
     TypeInfo("Kernel", Color(177, 5), false, "Kernel"),
@@ -82,7 +82,7 @@ package Palette makePalette(ref const Hierarchy hierarchy, HierarchyId id, Node[
     result.colours[Slot.unknown] = MUTED;
     if (id == HierarchyId.type)
     {
-        enum names = ["Btrfs metadata", "Cached files", "Compressed swap (zswap)",
+        enum names = ["Btrfs metadata", "Cached files", "Zswap pool (holds compressed swap)",
             "Free", "In-memory files (tmpfs, shm)", "Kernel", "Process memory (anonymous)",
             "Reserved at boot", "Unexplained", "Logical swap"];
         foreach (slot, name; names)

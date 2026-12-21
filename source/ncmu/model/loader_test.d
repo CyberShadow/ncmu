@@ -38,7 +38,7 @@ version (unittest)
         assert(model.capturedAt == "2026-01-02T03:04:05Z");
         assert(model.provenance == ["invented fixture"]);
         assert(model.blocks.length == 2);
-        assert(model.blocks[0].totals == [18452, 18552]);
+        assert(model.blocks[0].totals == [19052, 19152]);
         assert(model.blocks[1].totals == [3500, 3600]);
         assert(model.hierarchies[HierarchyId.location].names[model.ram] == "RAM");
         assert(model.processes[11].program == "editor");
@@ -190,12 +190,12 @@ unittest // Malformed nested tokens and delimiters identify their JSON location.
     auto input = readText(fixturePath);
     enum blockPath = "$.blocks[0].totals";
     foreach (mutation; [
-        [`18452,18552`, `@,18552`, blockPath ~ "[0]"],
-        [`18452,18552`, `018452,18552`, blockPath ~ "[0]"],
-        [`18452,18552`, `18452,01`, blockPath ~ "[1]"],
-        [`18452,18552`, `18452,truX`, blockPath ~ "[1]"],
-        [`18452,18552`, `18452 18552`, blockPath ~ "[0]"],
-        [`"totals":[18452,18552]`, `"totals" [18452,18552]`, blockPath],
+        [`19052,19152`, `@,19152`, blockPath ~ "[0]"],
+        [`19052,19152`, `019052,19152`, blockPath ~ "[0]"],
+        [`19052,19152`, `19052,01`, blockPath ~ "[1]"],
+        [`19052,19152`, `19052,truX`, blockPath ~ "[1]"],
+        [`19052,19152`, `19052 19152`, blockPath ~ "[0]"],
+        [`"totals":[19052,19152]`, `"totals" [19052,19152]`, blockPath],
     ])
     {
         auto malformed = input.replace(mutation[0], mutation[1]);

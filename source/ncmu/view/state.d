@@ -1,15 +1,13 @@
-/// A total round trip with the focused row selected restores its previous
-/// split and page. A dormant override is replaced only where the selected
-/// path requires a different split. Each node remembers its page per split.
+/// Each node remembers its page per split.
 module ncmu.view.state;
 
 import std.algorithm : clamp, endsWith, max, min, reverse, startsWith;
 import ncmu.model.engine : Engine, Node;
-import ncmu.model.model : Accounting, HierarchyId, Model, Role, Total, displayText;
+import ncmu.model.model : Accounting, HierarchyId, Model, Role, displayText;
 import ncmu.view.layout : Expansion, LayoutContext, Marker, Row, autoExpand, flatten, moreSuffix;
 
 enum Navigate { up, down, pageUp, pageDown, first, last, toggle, right, enter, left, back }
-enum Action { split, cycle, total, accounting, colour, row }
+enum Action { split, cycle, accounting, colour, row }
 
 /// Lowercase a split's label for prose, keeping the hex digits of escaped bytes uppercase.
 string lowerLabel(string label)
@@ -46,7 +44,6 @@ struct ViewState
     }
 
     private const Model model;
-    private Total total;
     Accounting accounting;
     Engine engine;
     private string[] roots;
@@ -66,58 +63,12 @@ struct ViewState
         foreach (i, ref hierarchy; model.hierarchies)
             buttons[hierarchy.key[0] - '1'] = cast(HierarchyId) i;
         roots = [""];
-        engine = new Engine(model, total);
-    }
-
-    private void changeTotal()
-    {
-        engine = new Engine(model, total, engine.palette.hierarchy);
-        size_t length = 1;
-        foreach (key; roots[1 .. $])
-        {
-            auto surviving = engine.resolve(key).key;
-            if (surviving != roots[length - 1])
-                roots[length++] = surviving;
-        }
-        roots.length = length;
-        reconcileSelection();
-        revealSelection = true;
-        message = null;
-    }
-
-    private void reconcileSelection()
-    {
-        auto focus = root();
-        auto selectedKey = selectionNodeKey;
-        // Resolution stops at the first missing step and returns the exact
-        // parent chain up to that point.
-        Node[] path;
-        for (auto node = engine.resolve(selectedKey); node !is focus; node = node.parent)
-            path ~= node;
-
-        auto parent = focus;
-        foreach_reverse (child; path)
-        {
-            auto hierarchy = child.step.hierarchy;
-            if (engine.exhausted(parent, hierarchy))
-                break;
-            if (effectiveSplit(parent) != hierarchy)
-                splits[parent.key] = hierarchy;
-            parent = child;
-        }
-        if (parent.key != selectedKey)
-            selection = parent.key;
+        engine = new Engine(model);
     }
 
     HierarchyId splitForKey(int key) const
     {
         return buttons[key - '1'];
-    }
-
-    void toggleTotal()
-    {
-        total = total == Total.ram ? Total.ramAndSwap : Total.ram;
-        changeTotal();
     }
 
     void toggleAccounting()
@@ -131,7 +82,7 @@ struct ViewState
     {
         import std.algorithm : countUntil;
         auto next = (buttons[].countUntil(engine.palette.hierarchy) + 1) % buttons.length;
-        engine = new Engine(model, total, buttons[next]);
+        engine = new Engine(model, buttons[next]);
         message = null;
     }
 
@@ -148,7 +99,7 @@ struct ViewState
 
     int inheritedSplit(Node node)
     {
-        return node.parent is null ? HierarchyId.type : effectiveSplit(node.parent);
+        return node.parent is null ? HierarchyId.location : effectiveSplit(node.parent);
     }
 
     int effectiveSplit(Node node)
@@ -158,6 +109,12 @@ struct ViewState
         auto inherited = inheritedSplit(node);
         if (inherited >= 0 && !engine.exhausted(node, cast(HierarchyId) inherited))
             return inherited;
+        if (inherited == HierarchyId.location)
+        {
+            auto next = afterLocation(node);
+            if (!engine.exhausted(node, next))
+                return next;
+        }
 
         auto type = &model.hierarchies[HierarchyId.type];
         for (auto ancestor = node.constraints[HierarchyId.type].node;; ancestor = type.parents[ancestor])
@@ -172,6 +129,19 @@ struct ViewState
             if (ancestor == 0)
                 return -1;
         }
+    }
+
+    // Where a Location split ends, RAM continues by Type and swapped data by
+    // Unit, which is measured jointly with the placement.
+    private HierarchyId afterLocation(const Node node) const
+    {
+        auto placement = node.constraints[HierarchyId.location].node;
+        return placement == 0 || placement == model.ram ? HierarchyId.type : HierarchyId.unit;
+    }
+
+    private bool followsLocation(const Node node, int split) const
+    {
+        return node.constraints[HierarchyId.location].node != 0 && split == afterLocation(node);
     }
 
     LayoutContext context()
@@ -248,18 +218,22 @@ struct ViewState
             path ~= node;
         path.reverse;
         string text = path[0].name;
-        auto previous = HierarchyId.type;
+        auto previous = HierarchyId.location;
         foreach (child; path[1 .. $])
         {
             auto hierarchy = child.step.hierarchy;
-            text ~= hierarchy == previous ? " › " :
+            // The default continuation after Location is not a change of split.
+            bool continued = hierarchy == previous ||
+                (previous == HierarchyId.location && followsLocation(child.parent, hierarchy));
+            text ~= continued ? " › " :
                 " ›by " ~ lowerLabel(model.hierarchies[hierarchy].label) ~ "› ";
             text ~= child.name;
             previous = hierarchy;
         }
         auto selected = path[$ - 1];
         auto split = effectiveSplit(selected);
-        if (selected.key == roots[$ - 1] && split >= 0 && split != previous)
+        if (selected.key == roots[$ - 1] && split >= 0 && split != previous &&
+            !(previous == HierarchyId.location && followsLocation(selected, split)))
             text ~= " ›by " ~ lowerLabel(model.hierarchies[split].label) ~ "›";
         return text;
     }
@@ -404,9 +378,6 @@ struct ViewState
         }
         selection = roots[$ - 1];
         roots.length--;
-        // Splits may have changed eligibility while focused (e.g. a total
-        // toggle), so make the path to the restored node visible again.
-        reconcileSelection();
         revealSelection = true;
         scroll = 0;
         return true;
@@ -415,28 +386,6 @@ struct ViewState
 
 version (unittest)
 {
-    private struct ChildRow
-    {
-        string key;
-        string name;
-    }
-
-    private enum cachedFiles = "\x1f110v";
-    private enum fileDataKey = cachedFiles ~ "\x1f111v";
-    private enum mountKey = fileDataKey ~ "\x1f63v";
-    private enum ramTypes = [
-        ChildRow(cachedFiles, "Cached files"),
-        ChildRow("\x1f11v", "Process memory (anonymous)"),
-        ChildRow("\x1f14v", "Free"),
-        ChildRow("\x1f16v", "Kernel"),
-    ];
-    private enum swapTypes = ramTypes ~ ChildRow("\x1f19v", "Logical swap");
-    private enum rootLocations = [ChildRow("\x1f21v", "RAM"), ChildRow("\x1f22v", "Swap")];
-    private enum cacheLocations = [ChildRow(cachedFiles ~ "\x1f21v", "RAM")];
-    private enum cacheTypes = [ChildRow(fileDataKey, "File data")];
-    private enum dataLocations = [ChildRow(fileDataKey ~ "\x1f21v", "RAM")];
-    private enum dataFiles = [ChildRow(mountKey, "/"), ChildRow(fileDataKey ~ "\x1f6332v", "/mnt")];
-
     private struct TestView
     {
         enum height = 16;
@@ -460,28 +409,6 @@ version (unittest)
             auto view = TestView(ViewState(model));
             view.arrange();
             return view;
-        }
-
-        void toggleTotal()
-        {
-            state.toggleTotal();
-            arrange();
-        }
-
-        void check(string label, string selectedKey, string nodeKey, int hierarchy, bool active,
-            const(ChildRow)[] expected)
-        {
-            auto node = state.engine.resolve(nodeKey);
-            assert(node.key == nodeKey, label);
-            assert(rows[state.selected].key == selectedKey, label);
-            assert(state.effectiveSplit(node) == hierarchy, label);
-            assert(state.isActiveOverride(node) == active, label);
-
-            ChildRow[] children;
-            foreach (row; rows)
-                if (row.parent is node)
-                    children ~= ChildRow(row.key, row.name);
-            assert(children == expected, label);
         }
 
         void arrange()
@@ -518,6 +445,57 @@ version (unittest)
             arrange();
         }
     }
+}
+
+unittest // Accounting and colour changes preserve the selected process and its expansion.
+{
+    import std.algorithm : count;
+
+    auto view = TestView.fixture();
+    view.split(view.state.root(), HierarchyId.process);
+    auto key = view.select("shell (10)").key;
+    foreach (_; 0 .. 2)
+    {
+        view.state.toggleAccounting();
+        view.arrange();
+        assert(view.selected.key == key);
+        view.state.cycleColour();
+        view.arrange();
+        assert(view.selected.key == key);
+    }
+}
+
+unittest // The start view splits by Location, opens RAM by Type and leaves Swap folded.
+{
+    import std.algorithm : filter, map;
+    import std.array : array;
+
+    auto view = TestView.fixture();
+    auto root = view.state.root();
+    assert(view.state.effectiveSplit(root) == HierarchyId.location);
+    string[] under(Node parent)
+    {
+        return view.rows.filter!(row => row.parent is parent).map!(row => row.name).array;
+    }
+    assert(under(root) == ["RAM", "Swap"]);
+    auto ram = view.select("RAM");
+    assert(view.state.effectiveSplit(ram) == HierarchyId.type);
+    assert(under(ram)[0] == "Cached files");
+    auto swap = view.select("Swap");
+    assert(view.rows[view.state.selected].marker == Marker.collapsed);
+
+    view.press(Navigate.right);
+    assert(view.state.effectiveSplit(swap) == HierarchyId.location);
+    assert(under(swap) == ["Compressed in RAM", "On swap device"]);
+    auto compressed = view.select("Compressed in RAM");
+    assert(view.state.effectiveSplit(compressed) == HierarchyId.unit);
+}
+
+unittest // The breadcrumb does not mark the default continuation after Location.
+{
+    auto view = TestView.fixture();
+    auto cache = view.select("Cached files");
+    assert(view.state.breadcrumb(cache) == "RAM + swap › RAM › Cached files");
 }
 
 unittest // A Unit split is inherited through a nested unit.
@@ -562,41 +540,6 @@ unittest // Re-splitting an ancestor falls back to it even when the old path can
     view.split(cache, HierarchyId.unit);
     assert(view.state.engine.resolve(data.key) is data);
     assert(view.selected is cache);
-}
-
-unittest // All mode toggles preserve the selected process key.
-{
-    auto view = TestView.fixture();
-    view.split(view.state.root(), HierarchyId.process);
-    auto key = view.select("shell (10)").key;
-    foreach (_; 0 .. 2)
-    {
-        view.state.toggleTotal();
-        view.arrange();
-        assert(view.selected.key == key);
-        view.state.toggleAccounting();
-        view.arrange();
-        assert(view.selected.key == key);
-        view.state.cycleColour();
-        view.arrange();
-        assert(view.selected.key == key);
-    }
-}
-
-unittest // Returning to RAM selects the deepest surviving ancestor of a vanished swap row.
-{
-    auto view = TestView.fixture();
-    view.state.toggleTotal();
-    view.arrange();
-    view.split(view.state.root(), HierarchyId.unit);
-    auto user = view.select("user.slice");
-    view.split(user, HierarchyId.location);
-    auto swap = view.select("Swap");
-    assert(swap.parent is user);
-    auto key = user.key;
-    view.state.toggleTotal();
-    view.arrange();
-    assert(view.selected.key == key);
 }
 
 unittest // Back selects the node that was focused, in the previous root's view.
@@ -644,16 +587,16 @@ unittest // The breadcrumb marks the switch to File but omits successive Type an
     view.press(Navigate.right);
     auto documents = view.select("documents");
     assert(documents.parent is mount);
-    assert(view.state.breadcrumb(documents) == "RAM › Cached files › File data ›by file› / › documents");
+    assert(view.state.breadcrumb(documents) == "RAM + swap › RAM › Cached files › File data ›by file› / › documents");
 }
 
 unittest // An exhausted split reports why and leaves other splits available.
 {
     auto view = TestView.fixture();
-    auto root = view.state.root();
-    assert(!view.state.split(root, HierarchyId.location, TestView.height));
+    auto ram = view.select("RAM");
+    assert(!view.state.split(ram, HierarchyId.location, TestView.height));
     assert(view.state.message == "Location is fully split here");
-    assert(view.state.effectiveSplit(root) == HierarchyId.type);
+    assert(view.state.effectiveSplit(ram) == HierarchyId.type);
 }
 
 unittest // Cycling steps through applicable splits in key order, keeping the row selected.
@@ -673,7 +616,7 @@ unittest // Cycling steps through applicable splits in key order, keeping the ro
         return seen;
     }
 
-    // Location is exhausted in the RAM total.
+    // Location is exhausted below RAM.
     with (HierarchyId)
     {
         assert(cycle(1) == [unit, process, program, file, state, type]);
@@ -718,192 +661,3 @@ unittest // Opening a paging row selects the first newly shown file.
     assert(view.state.root().name == "documents");
 }
 
-unittest // Manual expansion survives a palette rebuild and a round trip through RAM + swap.
-{
-    import std.algorithm : count;
-    auto view = TestView.fixture();
-    auto cache = view.select("Cached files");
-    view.split(cache, HierarchyId.unit);
-    auto key = cache.key;
-    size_t children()
-    {
-        return view.rows.count!(row => row.parent !is null && row.parent.key == key && row.node !is null);
-    }
-    auto original = children();
-    assert(original > 1);
-
-    view.state.cycleColour();
-    view.arrange();
-    assert(view.selected.key == key && children() == original);
-
-    view.state.toggleTotal();
-    view.arrange();
-    view.state.toggleTotal();
-    view.arrange();
-    assert(view.selected.key == key && children() == original);
-}
-
-unittest // A. A selected File path survives a change in eligible hints.
-{
-    auto view = TestView.fixture([HierarchyId.location, HierarchyId.file, HierarchyId.unit]);
-    auto data = view.select("File data").key;
-    view.press(Navigate.enter);
-    view.select("/");
-    view.toggleTotal();
-    view.check("A swap", mountKey, data, HierarchyId.file, true, dataFiles);
-    view.press(Navigate.first);
-    view.toggleTotal();
-    view.check("A RAM", fileDataKey, data, HierarchyId.file, true, dataFiles);
-    view.toggleTotal();
-    view.check("A swap again", fileDataKey, data, HierarchyId.file, true, dataFiles);
-}
-
-unittest // B. Location is dormant in RAM and takes effect again with swap.
-{
-    auto view = TestView.fixture();
-    view.toggleTotal();
-    view.check("B initial swap", "", "", HierarchyId.type, false, swapTypes);
-    view.split(view.state.root(), HierarchyId.location);
-    view.select("Swap");
-    view.toggleTotal();
-    view.check("B RAM", "", "", HierarchyId.type, false, ramTypes);
-    view.toggleTotal();
-    view.check("B swap again", "", "", HierarchyId.location, true, rootLocations);
-}
-
-unittest // C. A selected Type path replaces the now-eligible Location override.
-{
-    auto view = TestView.fixture();
-    view.toggleTotal();
-    view.check("C initial swap", "", "", HierarchyId.type, false, swapTypes);
-    view.split(view.state.root(), HierarchyId.location);
-    view.toggleTotal();
-    view.check("C RAM", "", "", HierarchyId.type, false, ramTypes);
-    view.select("Cached files");
-    view.toggleTotal();
-    view.check("C swap again", cachedFiles, "", HierarchyId.type, true, swapTypes);
-    view.press(Navigate.first);
-    view.state.cycleColour();
-    view.arrange();
-    view.check("C colour", "", "", HierarchyId.type, true, swapTypes);
-}
-
-unittest // Saved paths from an inactive focus or accounting do not pin splits.
-{
-    foreach (differentFocus; [false, true])
-    {
-        auto view = TestView.fixture([HierarchyId.location, HierarchyId.file]);
-        auto data = view.select("File data");
-        auto key = data.key;
-        auto inactive = differentFocus
-            ? ViewState.ExpansionKey(Accounting.fair, key, HierarchyId.file)
-            : ViewState.ExpansionKey(Accounting.represented, "", HierarchyId.type);
-        view.state.expansions = null;
-        view.state.expansions.require(inactive, Expansion.init).showPrefix(data, 10, view.state.context);
-        view.press(Navigate.first);
-
-        view.state.toggleTotal();
-        view.arrange();
-        view.check(differentFocus ? "D focus" : "D accounting", "", key, HierarchyId.location, false, dataLocations);
-    }
-}
-
-
-unittest // E. A focused root uses its eligible hints and restores its Location page.
-{
-    auto view = TestView.fixture([HierarchyId.location, HierarchyId.file]);
-    view.toggleTotal();
-    view.check("E initial swap", "", "", HierarchyId.type, false, swapTypes);
-    view.split(view.state.root(), HierarchyId.type);
-    view.select("Cached files");
-    view.press(Navigate.right);
-    auto data = view.select("File data").key;
-    view.press(Navigate.enter);
-    view.check("E focused", fileDataKey, data, HierarchyId.location, false, dataLocations);
-    view.toggleTotal();
-    view.check("E RAM", fileDataKey, data, HierarchyId.file, false, dataFiles);
-    view.press(Navigate.toggle);
-    view.toggleTotal();
-    view.check("E swap again", fileDataKey, data, HierarchyId.location, false, dataLocations);
-    view.toggleTotal();
-    view.check("E saved File page", fileDataKey, data, HierarchyId.file, false, []);
-    assert(view.rows[view.state.selected].marker == Marker.collapsed);
-    view.toggleTotal();
-    assert(data !in view.state.splits);
-    view.split(view.selected, HierarchyId.file);
-    view.check("E explicit File", fileDataKey, data, HierarchyId.file, true, dataFiles);
-}
-
-unittest // F. A focused Location override survives a dormant interval.
-{
-    auto view = TestView.fixture();
-    view.toggleTotal();
-    view.check("F initial swap", "", "", HierarchyId.type, false, swapTypes);
-    auto data = view.select("File data").key;
-    view.press(Navigate.enter);
-    view.split(view.selected, HierarchyId.location);
-    view.check("F focused", fileDataKey, data, HierarchyId.location, true, dataLocations);
-    view.toggleTotal();
-    view.check("F RAM", fileDataKey, data, HierarchyId.file, false, dataFiles);
-    view.toggleTotal();
-    view.check("F swap again", fileDataKey, data, HierarchyId.location, true, dataLocations);
-}
-
-unittest // G. Returning to swap reconciles the selected Type path.
-{
-    auto view = TestView.fixture();
-    view.toggleTotal();
-    view.check("G initial swap", "", "", HierarchyId.type, false, swapTypes);
-    auto cache = view.select("Cached files").key;
-    view.split(view.selected, HierarchyId.location);
-    view.check("G explicit Location", cachedFiles, cache, HierarchyId.location, true, cacheLocations);
-    view.toggleTotal();
-    view.check("G RAM", cachedFiles, cache, HierarchyId.type, false, []);
-    assert(view.rows[view.state.selected].marker == Marker.collapsed);
-    view.press(Navigate.right);
-    view.press(Navigate.toggle);
-    view.press(Navigate.right);
-    view.select("File data");
-    view.toggleTotal();
-    view.check("G swap again", fileDataKey, cache, HierarchyId.type, true, cacheTypes);
-    view.press(Navigate.first);
-    import std.algorithm : map;
-    import std.array : array;
-
-    auto overrides = view.state.splits.dup;
-    auto keys = view.rows.map!(row => row.key).array;
-    auto activeSplits = view.rows.map!(row => row.node is null ? -1 :
-        view.state.effectiveSplit(row.node)).array;
-    view.state.cycleColour();
-    view.arrange();
-    view.check("G colour", "", cache, HierarchyId.type, true, cacheTypes);
-    assert(view.state.splits == overrides);
-    assert(view.rows.map!(row => row.key).array == keys);
-    assert(view.rows.map!(row => row.node is null ? -1 :
-        view.state.effectiveSplit(row.node)).array == activeSplits);
-}
-
-unittest // H. A nested expansion belongs to the specific child list.
-{
-    auto view = TestView.fixture([HierarchyId.location, HierarchyId.file]);
-    view.toggleTotal();
-    view.check("H initial swap", "", "", HierarchyId.type, false, swapTypes);
-    view.split(view.state.root(), HierarchyId.type);
-    view.select("Cached files");
-    assert(view.rows[view.state.selected].marker == Marker.collapsed);
-    view.press(Navigate.right);
-    auto data = view.select("File data").key;
-    assert(view.rows[view.state.selected].marker == Marker.collapsed);
-    view.press(Navigate.right);
-    view.check("H expanded", fileDataKey, data, HierarchyId.location, false, dataLocations);
-    view.press(Navigate.first);
-    view.toggleTotal();
-    view.check("H RAM", "", data, HierarchyId.file, false, []);
-    view.select("File data");
-    assert(view.rows[view.state.selected].marker == Marker.collapsed);
-    view.press(Navigate.first);
-    view.toggleTotal();
-    view.check("H swap again", "", data, HierarchyId.location, false, dataLocations);
-    view.select("File data");
-    assert(view.rows[view.state.selected].marker == Marker.expanded);
-}

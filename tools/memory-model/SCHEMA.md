@@ -92,10 +92,11 @@ the same rules at the current node, with unresolved composition in the
 hatched unknown slot. A split can change the claim and therefore the
 composition. Sum hidden children directly for the `+N more` row.
 
-The RAM root restricts location to RAM and exhausts that dimension. The
-combined total includes physical RAM, including its compressed swap
-pool, plus logical swap. The logical swap rows use Swap location
-children to distinguish compressed and on-device backing.
+The total is physical RAM, including the zswap pool, plus logical swap.
+The logical swap rows use Swap location children to distinguish
+compressed and on-device backing. The browser splits the root by Location
+first. Where that split ends, RAM continues by Type and Swap placements
+continue by Unit, the dimension measured jointly with the placement.
 
 ## Kernel memory and processes
 

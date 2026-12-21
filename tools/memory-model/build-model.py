@@ -33,7 +33,7 @@ KINDS = generated(
     "Free", "Process memory (anonymous)", "Cached files", "In-memory files (tmpfs, shm)",
     "Object caches (slab)", "Page tables", "Swap cache", "Unexplained",
 )
-ZSWAP = Generated("Compressed swap (zswap)")
+ZSWAP = Generated("Zswap pool (holds compressed swap)")
 # The vmallocinfo callers of copy_process(), which allocates thread stacks.
 STACK_CALLERS = ("kernel_clone", "fork_idle", "create_io_thread", "vhost_task_create")
 CACHED_STACKS = Generated("cached thread stacks")
@@ -932,6 +932,7 @@ def encode_blocks(blocks, processes, threshold):
         ((KINDS[SHMEM],), ["file", "unit"]),
         ((KINDS[ANON],), ["program", "unit"]),
         ((ZSWAP,), ["unit"]),
+        (generated("Logical swap"), ["program", "unit"]),
         ((*SLAB_TYPE, Captured("dentry")), ["file"]),
     ) if display_path(path) in type_nodes}
     trees["type"]["kernel"] = {str(type_nodes[display_path(path)]): terms for path, terms in (

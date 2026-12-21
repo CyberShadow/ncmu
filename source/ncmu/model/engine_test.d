@@ -1,101 +1,62 @@
 module ncmu.model.engine_test;
 
 import ncmu.model.engine : Engine, Node, StepKind;
-import ncmu.model.model : Accounting, Bytes, DimensionId, HierarchyId, Model, Role, Total,
+import ncmu.model.model : Accounting, Bytes, DimensionId, HierarchyId, Model, Role,
     dimensionCount, hierarchyCount;
 import ncmu.model.palette : slotCount;
+import ncmu.model.model : Place;
 import std.algorithm.iteration : sum;
 import std.algorithm.searching : countUntil, find;
 import std.random : Mt19937, uniform;
 import std.range : empty, front;
 
-/// Check both totals. A manual driver can pass a loaded model directly.
-void checkRandomWalks(const Model model, uint seed = 0xC0FFEE, size_t walksPerTotal = 1_000,
+/// A manual driver can pass a loaded model directly.
+void checkRandomWalks(const Model model, uint seed = 0xC0FFEE, size_t walks = 2_000,
     HierarchyId colour = HierarchyId.type)
 {
     auto random = Mt19937(seed);
-    foreach (total; [Total.ram, Total.ramAndSwap])
+    auto engine = new Engine(model, colour);
+    auto replay = new Engine(model, colour);
+
+    void checkReplay(Node node)
     {
-        auto engine = new Engine(model, total, colour);
-        auto replay = new Engine(model, total, colour);
-        auto other = new Engine(model, total == Total.ram ? Total.ramAndSwap : Total.ram, colour);
+        auto resolved = replay.resolve(node.key);
+        assert(resolved.key == node.key, "Replay stopped early: " ~ node.key);
+        assert(resolved.bytes == node.bytes, "Replayed bytes changed: " ~ node.key);
+        assert(resolved.comp == node.comp, "Replayed composition changed: " ~ node.key);
+        assert(resolved.places == node.places, "Replayed places changed: " ~ node.key);
+    }
 
-        void checkReplay(Node node, Node deepest)
+    checkReplay(engine.root());
+    foreach (_; 0 .. walks)
+    {
+        auto node = engine.root();
+        foreach (depth; 0 .. 8)
         {
-            auto resolved = replay.resolve(node.key);
-            assert(resolved.key == node.key, "Same-total replay stopped early: " ~ node.key);
-            assert(resolved.bytes == node.bytes, "Same-total bytes changed: " ~ node.key);
-            assert(resolved.comp == node.comp, "Same-total composition changed: " ~ node.key);
-
-            auto switched = other.resolve(node.key);
-            assert(switched is deepest, "Total switch did not find the deepest surviving key: " ~ node.key);
-            // Matching block presence, claims, and retained row indices prove
-            // that the RAM restriction preserved the contributing observations.
-            // An unclaimed block contributes all rows of the palette factor.
-            if (switched.key == node.key && engine.palette.byNode == other.palette.byNode
-                && sameContributions(node, switched))
+            auto first = uniform(0, hierarchyCount, random);
+            Node next;
+            foreach (offset; 0 .. hierarchyCount)
             {
-                assert(switched.bytes == node.bytes, "Total switch changed RAM bytes: " ~ node.key);
-                assert(switched.comp == node.comp, "Total switch changed RAM composition: " ~ node.key);
-            }
-        }
-
-        checkReplay(engine.root(), other.root());
-        foreach (_; 0 .. walksPerTotal)
-        {
-            auto node = engine.root();
-            auto deepest = other.root();
-            foreach (depth; 0 .. 8)
-            {
-                auto first = uniform(0, hierarchyCount, random);
-                Node next;
-                foreach (offset; 0 .. hierarchyCount)
+                auto hierarchy = cast(HierarchyId) ((first + offset) % hierarchyCount);
+                auto list = engine.children(node, hierarchy);
+                if (engine.exhausted(node, hierarchy) || node.bytes == Bytes.init)
                 {
-                    auto hierarchy = cast(HierarchyId) ((first + offset) % hierarchyCount);
-                    auto list = engine.children(node, hierarchy);
-                    if (engine.exhausted(node, hierarchy) || node.bytes == Bytes.init)
-                    {
-                        foreach (order; list.order)
-                            assert(order.length == 0);
-                        continue;
-                    }
-                    checkPartition(node, list.order);
-                    auto account = uniform(0, 2, random);
-                    auto order = list.order[account];
-                    next = order[uniform(0, order.length, random)];
-                    break;
+                    foreach (order; list.order)
+                        assert(order.length == 0);
+                    continue;
                 }
-                if (next is null)
-                    break;
-
-                // Follow the matching children independently of resolve(). Once a
-                // step disappears, every longer key must fall back to this ancestor.
-                if (deepest.key == node.key)
-                {
-                    auto siblings = other.children(deepest, next.step.hierarchy).order[Accounting.fair];
-                    auto matching = siblings.find!(child => child.step == next.step);
-                    if (!matching.empty)
-                        deepest = matching.front;
-                }
-                checkReplay(next, deepest);
-                node = next;
+                checkPartition(node, list.order);
+                auto account = uniform(0, 2, random);
+                auto order = list.order[account];
+                next = order[uniform(0, order.length, random)];
+                break;
             }
+            if (next is null)
+                break;
+            checkReplay(next);
+            node = next;
         }
     }
-}
-
-private bool sameContributions(const Node left, const Node right)
-{
-    foreach (i, ref part; left.parts)
-    {
-        auto other = &right.parts[i];
-        if ((part.bytes == Bytes.init) != (other.bytes == Bytes.init))
-            return false;
-        if (part.claimed != other.claimed ||
-            (part.claimed && (part.factor != other.factor || part.rows != other.rows)))
-            return false;
-    }
-    return true;
 }
 
 private void checkPartition(Node parent, Node[][2] order)
@@ -108,6 +69,8 @@ private void checkPartition(Node parent, Node[][2] order)
             bytes += child.bytes[account];
             assert(child.comp[account][].sum == child.bytes[account],
                 "Composition did not account for every byte: " ~ child.key);
+            assert(child.places[account][].sum == child.bytes[account],
+                "Places did not account for every byte: " ~ child.key);
         }
         assert(bytes == parent.bytes[account], "Children failed to partition bytes: " ~ parent.key);
     }
@@ -217,7 +180,7 @@ unittest // Both accountings partition and keys replay through the fixture.
 
 unittest // Independent factors and rows in only one accounting also partition.
 {
-    checkRandomWalks(syntheticModel(), 0xFAC7, 1_000, HierarchyId.unit);
+    checkRandomWalks(syntheticModel(), 0xFAC7, 2_000, HierarchyId.unit);
 }
 
 unittest // Unit claims the cache factor and File reports its unknown attribution.
@@ -257,10 +220,18 @@ unittest // A PID pinned by Program also exhausts Process.
     assertExhausted(engine, shell, HierarchyId.process);
 }
 
-unittest // RAM-only location is already pinned at the root.
+unittest // The root splits into RAM and Swap, and RAM pins Location.
 {
     auto engine = new Engine(fixture());
-    assertExhausted(engine, engine.root(), HierarchyId.location);
+    auto ram = namedChild(engine, engine.root(), HierarchyId.location, "RAM");
+    auto swap = namedChild(engine, engine.root(), HierarchyId.location, "Swap");
+    assertExhausted(engine, ram, HierarchyId.location);
+    assert(engine.root().places[Accounting.fair] == [ram.bytes[0], swap.bytes[0], 0]);
+    assert(ram.places[Accounting.fair] == [ram.bytes[0], 0, 0]);
+    assert(swap.places[Accounting.fair] == [0, swap.bytes[0], 0]);
+    auto user = namedChild(engine, engine.root(), HierarchyId.unit, "user.slice");
+    assert(user.places[Accounting.fair][Place.ram] > 0);
+    assert(user.places[Accounting.fair][Place.swap] == 300 && swap.bytes[0] == 800);
 }
 
 unittest // The direct child uses the hierarchy's configured display label.
@@ -273,29 +244,6 @@ unittest // The direct child uses the hierarchy's configured display label.
     auto direct = namedChild(engine, shell, HierarchyId.process, label);
     assert(direct.step.kind == StepKind.direct);
     assertExhausted(engine, direct, HierarchyId.process);
-}
-
-unittest // Dropping logical swap falls back to the deepest surviving key.
-{
-    auto model = fixture();
-    auto combined = new Engine(model, Total.ramAndSwap);
-    auto swap = namedChild(combined, combined.root(), HierarchyId.type, "Logical swap");
-    auto ram = new Engine(model, Total.ram);
-    assert(ram.resolve(swap.key) is ram.root());
-}
-
-unittest // The Free branch survives a total switch with the same bytes and colours.
-{
-    auto model = fixture();
-    auto combined = new Engine(model, Total.ramAndSwap);
-    auto ram = new Engine(model, Total.ram);
-    auto free = namedChild(combined, combined.root(), HierarchyId.type, "Free");
-    auto switched = ram.resolve(free.key);
-    // The fixture's Free rows are jointly measured with Location and all are
-    // in RAM. The Type palette uses the same fixed mappings for both totals.
-    assert(switched.key == free.key);
-    assert(switched.bytes == free.bytes);
-    assert(switched.comp == free.comp);
 }
 
 unittest // A direct File child and a captured subdirectory may share a label.
@@ -357,7 +305,7 @@ unittest // An unresolved split and a captured Swap placement may share a label.
     block.factors = [charge, placement];
     model.blocks ~= block;
 
-    auto engine = new Engine(model, Total.ramAndSwap);
+    auto engine = new Engine(model);
     auto charged = namedChild(engine, engine.root(), HierarchyId.unit, "user.slice");
     auto swap = namedChild(engine, charged, HierarchyId.location, "Swap");
     assertCollidingChildren(engine, swap, HierarchyId.location, "<not attributed>", StepKind.unknown);
@@ -376,7 +324,7 @@ version (unittest)
         string label, StepKind generatedKind)
     {
         Node captured, generated;
-        auto replay = new Engine(engine.model, engine.total);
+        auto replay = new Engine(engine.model);
         foreach (child; engine.children(parent, hierarchy).order[Accounting.fair])
         {
             if (child.name != label)
@@ -407,15 +355,17 @@ unittest // An empty Unit domain exhausts the hierarchy at a zero-total root.
     assertExhausted(engine, engine.root(), HierarchyId.unit);
 }
 
-unittest // Swap's only legal column value is its one placement.
+unittest // Swap splits into its placements, each with one legal column value.
 {
-    auto engine = new Engine(fixture(), Total.ramAndSwap);
+    auto engine = new Engine(fixture());
     auto swap = namedChild(engine, engine.root(), HierarchyId.location, "Swap");
-    assert(swap.bytes == [300, 300]);
-    assertExhausted(engine, swap, HierarchyId.location);
+    assert(swap.bytes == [800, 800]);
+    auto device = namedChild(engine, swap, HierarchyId.location, "On swap device");
+    assert(device.bytes == [300, 300]);
+    assertExhausted(engine, device, HierarchyId.location);
 }
 
-unittest // A combined root whose only legal location is RAM cannot split by Location.
+unittest // A root whose only legal location is RAM cannot split by Location.
 {
     auto model = syntheticModel();
     auto location = &model.hierarchies[HierarchyId.location];
@@ -425,7 +375,7 @@ unittest // A combined root whose only legal location is RAM cannot split by Loc
     location.roles.length = end;
     location.prunedCounts.length = end;
     location.prepare();
-    auto engine = new Engine(model, Total.ramAndSwap);
+    auto engine = new Engine(model);
     assert(engine.root().bytes[0] > 0 && engine.root().bytes[1] > 0);
     assertExhausted(engine, engine.root(), HierarchyId.location);
 }

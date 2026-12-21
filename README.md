@@ -1,7 +1,8 @@
 # ncmu
 
 ncmu is an interactive terminal browser for memory usage snapshots. The
-Type view groups memory into categories. Each row starts with a bar showing
+start view splits the total into RAM and Swap, and groups RAM into
+categories by type. Each row starts with a bar showing
 its composition and share of the current view, followed by its size and name.
 A marker at the right edge of the bar identifies the selected row even when
 the bar is full. The terminal must support at least eight colours.
@@ -33,8 +34,14 @@ that groups its children. Tab splits the selected row by the next
 dimension in `1`–`7` order, and Shift-Tab by the previous one. Both skip
 dimensions that are used up or do not apply to the row.
 
-Press `s` for RAM or RAM + swap. The combined view includes the physical RAM
-used by zswap and the logical size of its swapped data. Press `a` to switch
+The total is physical RAM plus swapped data at its original size. Swap
+starts folded; opening it shows the data compressed in RAM (zswap) and the
+data on the swap device, each by unit. The compressed copies themselves
+occupy the `Zswap pool` row under RAM, so RAM adds up on its own and the
+total counts that data once as stored and once at its original size. When
+the root is split by another dimension, rows mix RAM and swapped data: the
+details panel shows each row's share of both, and colouring by Location
+shows it in the bars. Press `a` to switch
 between fair share, which divides shared pages among their users, and
 represented, which assigns a page to one selected mapping process. Each
 accounting adds up within the view. RSS and swap references in the details

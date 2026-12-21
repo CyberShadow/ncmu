@@ -88,14 +88,14 @@ version (unittest)
     }
 }
 
-unittest // The initial frame highlights Type, and the File button targets the key 6 action.
+unittest // The initial frame highlights Location, and the File button targets the key 6 action.
 {
     auto view = Navigation(100, 30);
     auto frame = view.frame();
     auto buttons = frame.buffer.textAt(1, 0, 100);
-    auto typeX = cast(int) buttons.countUntil("[1 Type]");
-    assert(typeX >= 0, buttons);
-    foreach (x; typeX .. typeX + "[1 Type]".length)
+    auto splitX = cast(int) buttons.countUntil("[2 Location]");
+    assert(splitX >= 0, buttons);
+    foreach (x; splitX .. splitX + "[2 Location]".length)
         assert(frame.buffer.at(cast(int) x, 1).bg == ACTIVE);
 
     auto fileX = cast(int) buttons.countUntil("6 File");
@@ -117,7 +117,7 @@ unittest // An expanded row's split tag is a cycle target; other cells select th
     auto frame = view.frame();
     auto y = view.geometry.firstRow;
     auto line = frame.buffer.textAt(y, 0, 100);
-    assert(line.strip.endsWith("RAM ▸ by type"), line);
+    assert(line.strip.endsWith("RAM + swap ▸ by location"), line);
     auto at(int x)
     {
         return frame.hits[frame.hits.countUntil!(hit => hit.contains(x, y))];
@@ -138,8 +138,9 @@ unittest // The panel gives both ownership sizes and the overlapping RSS for a P
     view.press(Navigate.right);
     view.selectRow("editor (11)");
     auto panel = view.panelText();
-    assert(panel.canFind("Fair: 13.2 KiB"), panel);
-    assert(panel.canFind("Represented: 12.4 KiB"), panel);
+    assert(panel.canFind("In RAM: 13.2 KiB Swapped: 500 B"), panel);
+    assert(panel.canFind("Fair: 13.7 KiB"), panel);
+    assert(panel.canFind("Represented: 12.8 KiB"), panel);
     assert(panel.canFind("RSS: 1.56 KiB"), panel);
 }
 
@@ -252,37 +253,13 @@ unittest // Model keys control both dispatch and the fitted split buttons.
     }
 }
 
-unittest // Rebinding converts the selected path's split into a visible override.
-{
-    auto view = Navigation(100, 30);
-    view.state.toggleTotal();
-    view.arrange();
-    view.splitBy(HierarchyId.location);
-    view.state.toggleTotal();
-    view.arrange();
-    view.selectRow("Cached files");
-    view.state.toggleTotal();
-    view.arrange();
-    view.press(Navigate.first);
-
-    foreach (_; 0 .. 2)
-    {
-        auto buffer = view.frame().buffer;
-        assert(buffer.textAt(1, 0, 100).canFind("[1 Type]•"));
-        assert(view.panelText().canFind("Split by: Type (set here)"));
-        assert(view.rows.canFind!(row => row.name == "Cached files"));
-        view.state.cycleColour();
-        view.arrange();
-    }
-}
-
 unittest // Focusing changes the view denominator while keeping the real parent.
 {
     auto view = Navigation(100, 30);
     view.selectRow("Cached files");
-    assert(view.panelText().canFind("71.8% view · 71.8% parent"));
+    assert(view.panelText().canFind("69.0% view · 71.5% parent"));
     view.press(Navigate.enter);
-    assert(view.panelText().canFind("100.0% view · 71.8% parent"));
+    assert(view.panelText().canFind("100.0% view · 71.5% parent"));
 }
 
 unittest // Breadcrumbs and colour controls escape invalid model label bytes.
@@ -417,7 +394,7 @@ unittest // The compact toolbar preserves distinct Process and Program labels.
     auto view = Navigation(60, 16);
     auto buffer = view.frame().buffer;
     assert(buffer.textAt(1, 0, 60).strip ==
-        "[1 Type] 2 Loc 3 Unit 4 Proc 5 Prog 6 File 7 State");
+        "1 Type [2 Loc] 3 Unit 4 Proc 5 Prog 6 File 7 State");
 }
 
 unittest // A valid model label can shorten immediately after an escaped byte.

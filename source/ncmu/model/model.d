@@ -6,7 +6,8 @@ enum dimensionCount = DimensionId.max + 1;
 enum hierarchyCount = HierarchyId.max + 1;
 enum Role : ubyte { ordinary, outside, remainder, pruned }
 enum Accounting : ubyte { fair, represented }
-enum Total : ubyte { ram, ramAndSwap }
+/// Which top-level Location holds some bytes.
+enum Place : ubyte { ram, swap, unknown }
 
 alias Bytes = long[2];
 package enum absent = uint.max;

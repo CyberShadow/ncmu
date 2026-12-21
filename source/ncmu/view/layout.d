@@ -225,12 +225,22 @@ private struct AutoExpansion
             push(parent, index, false);
     }
 
+    // The view root's Location rows only partition the total. RAM is laid out
+    // like a root, and Swap starts folded.
+    bool isPlace(const Node node) const
+    {
+        return root.parent is null && node.parent is root && node.step.hierarchy == HierarchyId.location;
+    }
+
     void display(Node node, int depth)
     {
         import std.algorithm : max;
 
         version (unittest)
             ++result.nodeVisits;
+        auto place = isPlace(node);
+        if (place && node.step.node != context.engine.model.ram && node !in pinnedChild)
+            return;
         auto children = context.children(node);
         if (children.length == 0)
             return;
@@ -240,15 +250,23 @@ private struct AutoExpansion
 
         size_t forcedCount;
         bool autoExpand;
+        // At H=1 the mandatory floor and its remainder can take two rows.
+        size_t floorOf(uint rows)
+        {
+            return children.length <= max(1, rows / 2) ? children.length : max(1, rows / 3);
+        }
         if (node is root)
         {
-            // At H=1 the mandatory floor and its remainder can take two rows.
-            forcedCount = children.length <= max(1, height / 2)
-                ? children.length : max(1, height / 3);
+            forcedCount = floorOf(height);
             autoExpand = true;
         }
         else
+        {
             autoExpand = depth < maxAutoDepth;
+            auto places = cast(uint) context.children(root).length;
+            if (place && height >= places + 2)
+                forcedCount = floorOf(height - places);
+        }
 
         foreach (i; 0 .. forcedCount)
             push(parent, i, true);
@@ -287,7 +305,8 @@ private struct AutoExpansion
             parent.shown ~= index;
             parent.selected[index] = true;
             rowsUsed += cost;
-            display(parent.children[index], parent.depth + 1);
+            auto child = parent.children[index];
+            display(child, isPlace(child) ? parent.depth : parent.depth + 1);
             if (!candidate.forced)
                 pushNext(parent, index + 1);
             else if (parent.shown.length + 1 == count)
@@ -526,9 +545,7 @@ version (unittest)
 
     private LayoutContext pathContext(PathMass[] paths)
     {
-        import ncmu.model.model : Total;
-
-        auto engine = new Engine(modelFromPaths(paths), Total.ram, HierarchyId.file);
+        auto engine = new Engine(modelFromPaths(paths), HierarchyId.file);
         return LayoutContext(engine, Accounting.fair, (Node) => HierarchyId.type);
     }
 
@@ -708,10 +725,9 @@ unittest // Hidden composition comes from the children when the split changes at
 {
     import std.file : readText;
     import ncmu.model.json : parseModel;
-    import ncmu.model.model : Total;
 
     auto model = parseModel(readText("tests/fixtures/model.json"));
-    auto engine = new Engine(model, Total.ramAndSwap, HierarchyId.file);
+    auto engine = new Engine(model, HierarchyId.file);
     auto root = engine.root();
     auto context = LayoutContext(engine, Accounting.fair, (Node) => HierarchyId.unit);
     auto children = context.children(root);
