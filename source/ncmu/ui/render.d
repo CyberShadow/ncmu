@@ -13,7 +13,7 @@ import ncmu.ui.cells : Attr, Cell, CellBuffer, displayPrefix, displayWidth, wrap
 import ncmu.view.bars : alignedRuns, renderRuns;
 import ncmu.view.format : humanSize, percent;
 import ncmu.view.layout : Marker, Row;
-import ncmu.view.state : Action, ViewState, accountingLabels;
+import ncmu.view.state : Action, ViewState, accountingLabels, lowerLabel;
 
 private enum shareHeading = "SHARE OF VIEW";
 
@@ -213,7 +213,6 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
     {
         auto row = rows[i];
         int y = geometry.firstRow + i - state.scroll;
-        frame.hits ~= Hit(listX, y, width - listX, 1, Action.row, i);
         bool selected = i == state.selected;
         auto style = selected ? selectedRow : Cell.init;
         int barCueX = listX + geometry.barWidth;
@@ -251,7 +250,24 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
             (row.node.role == Role.pruned || row.node.role == Role.outside))
             style.fg = MUTED;
         screen.fill(x, y, width - x, style);
-        screen.put(x, y, width - x, displayText(row.name), style);
+        // An expanded row names the dimension that groups its children.
+        string tag;
+        if (row.marker == Marker.expanded)
+            tag = " ▸ by " ~ lowerLabel(model.hierarchies[state.effectiveSplit(row.node)].label);
+        int tagWidth = displayWidth(tag);
+        // Deep indentation can leave no room beside a legible name.
+        if (width - x - tagWidth < 8)
+            tag = null, tagWidth = 0;
+        int nameEnd = x + screen.put(x, y, width - x - tagWidth, displayText(row.name), style);
+        if (tag.length)
+        {
+            auto tagStyle = muted;
+            tagStyle.bg = style.bg;
+            screen.put(nameEnd, y, tagWidth, tag, tagStyle);
+            // Listed before the row's own target, which covers the same cells.
+            frame.hits ~= Hit(nameEnd, y, tagWidth, 1, Action.cycle, i);
+        }
+        frame.hits ~= Hit(listX, y, width - listX, 1, Action.row, i);
     }
     if (listX > 0)
         drawPanel(screen, listX, headings, geometry.footerY, selectedRowData, viewRoot, state, model, slots);
@@ -272,7 +288,7 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
     screen.put(1, height - 2, width - 1, displayText(model.provenance.join(" · ")), muted);
     auto actions = state.atTop ? "? Help  q Quit" : "? Help  q Back";
     int actionX = width - displayWidth(actions) - 1;
-    auto hints = "↑↓ Move  Space Fold  Enter Open";
+    auto hints = "↑↓ Move  Tab Split  Enter Open  i Info  Space Fold";
     screen.put(1, height - 1, actionX - 2, state.message.length ? displayText(state.message) : hints);
     screen.put(actionX, height - 1, displayWidth(actions), actions);
     return frame;
@@ -470,14 +486,16 @@ private string[] helpLines(int width, ref const ViewState state, const Model mod
         "← / h    Fold or select the parent",
         "Esc / Backspace / q    Return to the last root",
         "1–7    Split by " ~ splitButtons.join(" · "),
+        "Tab / Shift-Tab    Next or previous split of the selected row",
         "s    Toggle RAM / RAM + swap",
         "a    Toggle fair share / represented",
         "c    Cycle colouring dimension",
-        "Tab    Toggle panel       Ctrl-L    Redraw       q    Quit at the top",
+        "i    Toggle panel       Ctrl-L    Redraw       q    Quit at the top",
         "? / F1    Open help",
         "",
         "Bars share the view root's scale. Grey marks the parent span in 256-colour mode.",
         "Colours show composition in the colouring dimension. Hatching marks uncertain bytes.",
+        "▸ by … on an expanded row names how its children are grouped.",
         "+N more hides children. Space, Enter or → shows more.",
         "Pruned rows sum small items omitted by the snapshot.",
         "Fair share divides shared memory among its users.",

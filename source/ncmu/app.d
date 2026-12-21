@@ -100,7 +100,13 @@ int run(Model model, ColorMode mode)
                             helpOffset = 0;
                         continue;
                     case 12: terminal.forceRedraw(); continue;
-                    case '\t': showPanel = !showPanel; resize(); continue;
+                    case 'i': showPanel = !showPanel; resize(); continue;
+                    case '\t', KEY_BTAB:
+                        arrange();
+                        if (!geometry.tooSmall)
+                            if (auto node = state.splitTarget(rows))
+                                rearrange = state.cycleSplit(node, key == '\t' ? 1 : -1, geometry.listHeight);
+                        continue;
                     case '1', '2', '3', '4', '5', '6', '7':
                         arrange();
                         if (!geometry.tooSmall)

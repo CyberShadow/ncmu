@@ -5,11 +5,34 @@ module ncmu.view.state;
 
 import std.algorithm : clamp, endsWith, max, min, reverse, startsWith;
 import ncmu.model.engine : Engine, Node;
-import ncmu.model.model : Accounting, HierarchyId, Model, Total, displayText;
+import ncmu.model.model : Accounting, HierarchyId, Model, Role, Total, displayText;
 import ncmu.view.layout : Expansion, LayoutContext, Marker, Row, autoExpand, flatten, moreSuffix;
 
 enum Navigate { up, down, pageUp, pageDown, first, last, toggle, right, enter, left, back }
-enum Action { split, total, accounting, colour, row }
+enum Action { split, cycle, total, accounting, colour, row }
+
+/// Lowercase a split's label for prose, keeping the hex digits of escaped bytes uppercase.
+string lowerLabel(string label)
+{
+    import std.uni : toLower;
+    import std.utf : decode, UTFException;
+
+    string result;
+    size_t start;
+    for (size_t i; i < label.length;)
+    {
+        auto end = i;
+        try
+            decode(label, end);
+        catch (UTFException)
+        {
+            result ~= label[start .. i].toLower ~ displayText(label[i .. i + 1]);
+            start = end = i + 1;
+        }
+        i = end;
+    }
+    return result ~ label[start .. $].toLower;
+}
 
 immutable string[Accounting.max + 1] accountingLabels = ["fair share", "represented"];
 struct ViewState
@@ -182,6 +205,37 @@ struct ViewState
         return true;
     }
 
+    // Exhausted dimensions cannot split a node. A lone outside group means
+    // the dimension does not apply to any of its bytes.
+    private bool applies(Node node, HierarchyId hierarchy)
+    {
+        if (engine.exhausted(node, hierarchy))
+            return false;
+        auto children = engine.children(node, hierarchy).order[accounting];
+        return children.length != 1 || children[0].role != Role.outside;
+    }
+
+    /// Split by the next applicable dimension in key order, or the previous one.
+    bool cycleSplit(Node node, int step, uint height)
+    {
+        import std.algorithm : countUntil;
+
+        message = null;
+        auto current = effectiveSplit(node);
+        int count = buttons.length;
+        int position = current < 0 ? (step > 0 ? -1 : count)
+            : cast(int) buttons[].countUntil(cast(HierarchyId) current);
+        foreach (_; 0 .. count)
+        {
+            position = (position + step + count) % count;
+            auto next = buttons[position];
+            if (next != current && applies(node, next))
+                return split(node, next, height);
+        }
+        message = "no other split applies here";
+        return false;
+    }
+
     Node root() { return engine.resolve(roots[$ - 1]); }
     int selected() const { return index; }
     Node splitTarget(Row[] rows) const { return rows[index].node; }
@@ -189,29 +243,6 @@ struct ViewState
 
     string breadcrumb(Node node)
     {
-        import std.uni : toLower;
-        import std.utf : decode, UTFException;
-
-        string lowerLabel(string label)
-        {
-            // Keep the hex digits of escaped bytes uppercase.
-            string result;
-            size_t start;
-            for (size_t i; i < label.length;)
-            {
-                auto end = i;
-                try
-                    decode(label, end);
-                catch (UTFException)
-                {
-                    result ~= label[start .. i].toLower ~ displayText(label[i .. i + 1]);
-                    start = end = i + 1;
-                }
-                i = end;
-            }
-            return result ~ label[start .. $].toLower;
-        }
-
         Node[] path;
         for (; node !is null; node = node.parent)
             path ~= node;
@@ -623,6 +654,47 @@ unittest // An exhausted split reports why and leaves other splits available.
     assert(!view.state.split(root, HierarchyId.location, TestView.height));
     assert(view.state.message == "Location is fully split here");
     assert(view.state.effectiveSplit(root) == HierarchyId.type);
+}
+
+unittest // Cycling steps through applicable splits in key order, keeping the row selected.
+{
+    auto view = TestView.fixture();
+    auto cache = view.select("Cached files");
+    HierarchyId[] cycle(int step)
+    {
+        HierarchyId[] seen;
+        foreach (_; 0 .. 6)
+        {
+            assert(view.state.cycleSplit(view.selected, step, TestView.height));
+            view.arrange();
+            assert(view.selected is cache && view.rows[view.state.selected].marker == Marker.expanded);
+            seen ~= cast(HierarchyId) view.state.effectiveSplit(cache);
+        }
+        return seen;
+    }
+
+    // Location is exhausted in the RAM total.
+    with (HierarchyId)
+    {
+        assert(cycle(1) == [unit, process, program, file, state, type]);
+        assert(cycle(-1) == [state, file, program, process, unit, type]);
+    }
+}
+
+unittest // Cycling skips a dimension that applies to none of a row's bytes.
+{
+    import std.algorithm : canFind;
+
+    auto view = TestView.fixture();
+    auto free = view.select("Free");
+    foreach (_; 0 .. 7)
+        if (view.state.cycleSplit(free, 1, TestView.height))
+        {
+            auto split = cast(HierarchyId) view.state.effectiveSplit(free);
+            assert(![HierarchyId.process, HierarchyId.program, HierarchyId.file, HierarchyId.state]
+                .canFind(split));
+            view.arrange();
+        }
 }
 
 unittest // Opening a paging row selects the first newly shown file.

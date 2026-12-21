@@ -20,6 +20,12 @@ import pyte
 TIMEOUT = 5
 HOME = b"\x1bOH"
 END = b"\x1bOF"
+SHIFT_TAB = b"\x1b[Z"
+
+
+def name_text(line):
+    """A tree line without its trailing space and split tag."""
+    return re.sub(r" ▸ by \w+$", "", line.rstrip())
 
 
 class Terminal:
@@ -82,7 +88,7 @@ class Terminal:
 
     def tree_row(self, name):
         for row, line in enumerate(self.screen.display[8:-6], start=8):
-            if line[57:].rstrip().endswith(name):
+            if name_text(line[57:]).endswith(name):
                 return row, line
         raise AssertionError(f"Missing tree row {name!r}: {self.screen.display}")
 
@@ -149,7 +155,7 @@ def navigation(binary, fixture):
         assert screen.buffer[1][buttons.index("[1 Type]")].bg == "3a3a3a"
         assert screen.display[3].strip().startswith("RAM ")
         assert screen.display[8][47] == "▏", screen.display[8]
-        assert screen.display[8][57:].strip().endswith("RAM"), screen.display[8]
+        assert name_text(screen.display[8][57:]).endswith("RAM"), screen.display[8]
 
         terminal.key(b"3")
         terminal.tree_row("user.slice")
@@ -160,17 +166,17 @@ def navigation(binary, fixture):
         terminal.select("File data")
         assert "Split by: File (continued from Type)" in terminal.panel(), terminal.panel()
         terminal.key(b"\r")
-        assert screen.display[8][47] == "▏" and screen.display[8].rstrip().endswith("File data")
+        assert screen.display[8][47] == "▏" and name_text(screen.display[8]).endswith("File data")
         terminal.key(b"1")
         assert "Type is fully split here" in screen.display[-1], screen.display[-1]
         terminal.key(b" ")
-        assert not any(line[57:].rstrip().endswith(" /") for line in screen.display[8:-6])
+        assert not any(name_text(line[57:]).endswith(" /") for line in screen.display[8:-6])
         terminal.key(b"6")
         terminal.tree_row("/")
         assert "[6 File]•" in screen.display[1]
         terminal.key(b"q")
         row, line = terminal.tree_row("File data")
-        assert screen.display[8].rstrip().endswith("RAM") and line[47] == "▏", screen.display
+        assert name_text(screen.display[8]).endswith("RAM") and line[47] == "▏", screen.display
         terminal.key(HOME)
 
         terminal.key(b"s")
@@ -178,7 +184,7 @@ def navigation(binary, fixture):
         terminal.tree_row("Swap")
         terminal.key(b"s")
         assert "[2 Location]" not in screen.display[1]
-        assert not any(line[57:].rstrip().endswith(" Swap") for line in screen.display[8:-6])
+        assert not any(name_text(line[57:]).endswith(" Swap") for line in screen.display[8:-6])
         terminal.key(b"s")
         terminal.tree_row("Swap")
         assert "RAM + swap" in screen.display[0]
@@ -232,11 +238,26 @@ def back_restores_cursor(binary, fixture):
             terminal.select("Kernel")
             expected, _ = terminal.tree_row("Kernel")
             terminal.key(b"\r")
-            assert terminal.screen.display[8].rstrip().endswith("Kernel")
+            assert name_text(terminal.screen.display[8]).endswith("Kernel")
             terminal.key(back)
             row, line = terminal.tree_row("Kernel")
             assert row == expected and line[47] == "▏", terminal.screen.display
             terminal.key(HOME)
+        terminal.quit()
+
+
+def split_cycling(binary, fixture):
+    with run(binary, fixture) as terminal:
+        terminal.frame()
+        screen = terminal.screen
+        assert screen.display[8].rstrip().endswith("RAM ▸ by type"), screen.display[8]
+        terminal.select("Cached files")
+        for key, dimension in ((b"\t", "unit"), (b"\t", "process"), (SHIFT_TAB, "unit")):
+            terminal.key(key)
+            row, line = terminal.tree_row("Cached files")
+            assert line.rstrip().endswith(f"Cached files ▸ by {dimension}"), screen.display
+            assert line[47] == "▏", screen.display
+        terminal.tree_row("user.slice")
         terminal.quit()
 
 
@@ -301,7 +322,7 @@ def resize_keeps_scrolled_rows(binary, fixture):
         terminal.resize(60, 16)
         assert terminal.screen.display[3].split() == selected
         assert any(line[14] == "▏" for line in terminal.screen.display[7:-6])
-        terminal.key(b"\t")
+        terminal.key(b"i")
         assert terminal.screen.display[3].split() == selected
         assert any(line[14] == "▏" for line in terminal.screen.display[7:-6])
         terminal.quit()
@@ -311,6 +332,7 @@ if __name__ == "__main__":
     binary, fixture = sys.argv[1:]
     navigation(binary, fixture)
     back_restores_cursor(binary, fixture)
+    split_cycling(binary, fixture)
     indexed_colors(binary, fixture)
     ansi_colors(binary, fixture)
     terminal_hangup(binary, fixture)

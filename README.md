@@ -20,13 +20,18 @@ Use ↑/↓ or `j`/`k` to select a row. Space toggles expansion.
 row or selects its parent. Enter opens the selected subtree as the new
 view root. Esc, Backspace, and `q` return to the previous root and
 select the row that was opened. At the top, `q` quits.
-Use Tab to toggle the details panel and `?` for help.
+Use `i` to toggle the details panel and `?` for help.
 
 Press `1`–`7` to split the selected row by Type, Location, Unit,
 Process (parent tree), Program (program then PID), File, or State (clean,
 dirty, or writeback). Children inherit the split. When it runs out of levels,
 a Type hint can continue in another dimension. The first row is the current
 view root and can be split like any other row.
+
+Each expanded row ends in a tag such as `▸ by unit`, naming the dimension
+that groups its children. Tab splits the selected row by the next
+dimension in `1`–`7` order, and Shift-Tab by the previous one. Both skip
+dimensions that are used up or do not apply to the row.
 
 Press `s` for RAM or RAM + swap. The combined view includes the physical RAM
 used by zswap and the logical size of its swapped data. Press `a` to switch

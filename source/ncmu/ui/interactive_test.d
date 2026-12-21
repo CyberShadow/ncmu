@@ -11,7 +11,7 @@ version (unittest)
     import ncmu.model.palette : ACTIVE;
     import ncmu.ui.cells : CellBuffer, initLocale;
     import ncmu.ui.render : Frame, Geometry, render;
-    import ncmu.view.layout : Row;
+    import ncmu.view.layout : Marker, Row;
     import ncmu.view.state : Action, Navigate, ViewState;
 
     private string textAt(const ref CellBuffer screen, int y, int x, int end)
@@ -107,6 +107,27 @@ unittest // The initial frame highlights Type, and the File button targets the k
         assert(frame.hits[hit].action == Action.split);
         assert(frame.hits[hit].value == view.state.splitForKey('6'));
     }
+}
+
+unittest // An expanded row's split tag is a cycle target; other cells select the row.
+{
+    import std.utf : toUTF32;
+
+    auto view = Navigation(100, 30);
+    auto frame = view.frame();
+    auto y = view.geometry.firstRow;
+    auto line = frame.buffer.textAt(y, 0, 100);
+    assert(line.strip.endsWith("RAM ▸ by type"), line);
+    auto at(int x)
+    {
+        return frame.hits[frame.hits.countUntil!(hit => hit.contains(x, y))];
+    }
+    auto tag = cast(int) line.toUTF32.countUntil("▸ by"d);
+    assert(at(tag).action == Action.cycle && at(tag).value == 0);
+    assert(at(view.geometry.nameX + 3).action == Action.row);
+    auto closed = view.rows.countUntil!(row => row.marker != Marker.expanded);
+    assert(closed > 0 && !view.frame().buffer
+        .textAt(y + cast(int) closed, view.geometry.listX, 100).canFind("▸ by"));
 }
 
 unittest // The panel gives both ownership sizes and the overlapping RSS for a PID.
