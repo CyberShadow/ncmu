@@ -27,7 +27,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("mount -o remount,huge=never /dev/shm")
     machine.succeed("mkdir /ramfs; mount -t ramfs ramfs /ramfs")
     print(machine.succeed("${python}/bin/python -IB ${./workload.py} ${python}/bin/python ${censusScripts}/census.py ${pkgs.python3}/bin/python3"))
-    machine.succeed("strace -qq -f -e trace=open,openat,openat2,creat,ptrace,init_module,finit_module,delete_module,unlink,unlinkat,ioprio_set,setpriority -o /tmp/census.trace ionice -c3 ${python}/bin/python -IB ${censusScripts}/census.py --xarray --dentries --top 5 --top-xa 5 --top-dirs 5 /tmp/audit.json")
+    machine.succeed("strace -qq -f --seccomp-bpf -e trace=open,openat,openat2,creat,ptrace,init_module,finit_module,delete_module,unlink,unlinkat,ioprio_set,setpriority -o /tmp/census.trace ionice -c3 ${python}/bin/python -IB ${censusScripts}/census.py --xarray --dentries --top 5 --top-xa 5 --top-dirs 5 /tmp/audit.json")
     trace = machine.succeed("cat /tmp/census.trace")
     assert '"/proc/kcore", O_RDONLY' in trace
     assert '"/proc/slabinfo", O_RDONLY' in trace

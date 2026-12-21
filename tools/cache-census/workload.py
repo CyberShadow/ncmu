@@ -399,7 +399,9 @@ with subprocess.Popen([python, "-IB", __file__, *sys.argv[1:]],
         changed, _ = sample("churn", "--xarray", "--dentries")
         assert worker.poll() is None
         check_dentries(changed)
-        assert changed["inodes_visited"] > baseline["inodes_visited"]
+        # Deleting the inode under the cursor ends that superblock's list walk.
+        assert (changed["inodes_visited"] > baseline["inodes_visited"]
+                or "inodes.detached" in changed["gaps"]), changed["gaps"]
         churn_xa = changed["xarray"]
         assert 0 < churn_xa["nodes"] <= churn_xa["nodes_inspected"], churn_xa
     finally:
