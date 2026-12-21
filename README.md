@@ -36,11 +36,14 @@ that groups its children. Tab splits the selected row by the next
 dimension in `1`–`7` order, and Shift-Tab by the previous one. Both skip
 dimensions that are used up or do not apply to the row.
 
-The total is physical RAM plus swapped data at its original size. Swap
-starts folded; opening it shows the data compressed in RAM (zswap) and the
-data on the swap device, each by unit. The compressed copies themselves
-occupy the `Zswap pool` row under RAM, so RAM adds up on its own and the
-total counts that data once as stored and once at its original size. When
+The total is `RAM (physical)` plus `Swap (logical size)`, much like a
+disk tool that adds physical and logical sizes. Swapped data is counted at
+the size the processes see, not at what it costs to store. Swap starts
+folded; opening it shows the data compressed in RAM (zswap) and the data on
+the swap device, each by unit. The compressed copies themselves occupy the
+`Zswap pool` row under RAM, so RAM adds up on its own and the total counts
+that data once as stored and once at its original size. The details panel
+gives the compression ratio on both rows. When
 the root is split by another dimension, rows mix RAM and swapped data: the
 details panel shows each row's share of both, and colouring by Location
 shows it in the bars. Press `a` to switch

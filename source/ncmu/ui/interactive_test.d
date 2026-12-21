@@ -144,6 +144,21 @@ unittest // The panel gives both ownership sizes and the overlapping RSS for a P
     assert(panel.canFind("RSS: 1.56 KiB"), panel);
 }
 
+unittest // The panel says which sizes are physical and which are logical.
+{
+    auto view = Navigation(120, 40);
+    assert(view.panelText().canFind("RAM (physical) + swapped-out data (logical size)."));
+    view.selectRow("Swap (logical size)");
+    assert(view.panelText().canFind("Swapped data at its logical size"));
+    view.press(Navigate.right);
+    view.selectRow("Compressed in RAM");
+    auto compressed = view.panelText();
+    assert(compressed.canFind("Its physical cost is under RAM > Zswap pool (5.0:1 compression)."), compressed);
+    view.selectRow("Zswap pool (holds compressed swap)");
+    auto pool = view.panelText();
+    assert(pool.canFind("Its logical size is under Swap > Compressed in RAM (5.0:1 compression)."), pool);
+}
+
 unittest // A Type hint is reported as a continuation in the selected row's panel.
 {
     auto view = Navigation(100, 30);
@@ -217,7 +232,7 @@ unittest // The breadcrumb displays the selected path and its size.
     view.press(Navigate.enter);
     view.splitBy(HierarchyId.unit);
     buffer = view.frame().buffer;
-    assert(buffer.textAt(3, 0, 100).canFind("RAM › Cached files ›by unit›"));
+    assert(buffer.textAt(3, 0, 100).canFind("RAM (physical) › Cached files ›by unit›"));
 }
 
 unittest // Model keys control both dispatch and the fitted split buttons.

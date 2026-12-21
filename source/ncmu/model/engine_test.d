@@ -223,8 +223,8 @@ unittest // A PID pinned by Program also exhausts Process.
 unittest // The root splits into RAM and Swap, and RAM pins Location.
 {
     auto engine = new Engine(fixture());
-    auto ram = namedChild(engine, engine.root(), HierarchyId.location, "RAM");
-    auto swap = namedChild(engine, engine.root(), HierarchyId.location, "Swap");
+    auto ram = namedChild(engine, engine.root(), HierarchyId.location, "RAM (physical)");
+    auto swap = namedChild(engine, engine.root(), HierarchyId.location, "Swap (logical size)");
     assertExhausted(engine, ram, HierarchyId.location);
     assert(engine.root().places[Accounting.fair] == [ram.bytes[0], swap.bytes[0], 0]);
     assert(ram.places[Accounting.fair] == [ram.bytes[0], 0, 0]);
@@ -337,7 +337,7 @@ unittest // An unresolved split and a captured Swap placement may share a label.
 
     auto engine = new Engine(model);
     auto charged = namedChild(engine, engine.root(), HierarchyId.unit, "user.slice");
-    auto swap = namedChild(engine, charged, HierarchyId.location, "Swap");
+    auto swap = namedChild(engine, charged, HierarchyId.location, "Swap (logical size)");
     assertCollidingChildren(engine, swap, HierarchyId.location, "<not attributed>", StepKind.unknown);
     foreach (placed; engine.children(swap, HierarchyId.location).order[Accounting.fair])
     {
@@ -388,7 +388,7 @@ unittest // An empty Unit domain exhausts the hierarchy at a zero-total root.
 unittest // Swap splits into its placements, each with one legal column value.
 {
     auto engine = new Engine(fixture());
-    auto swap = namedChild(engine, engine.root(), HierarchyId.location, "Swap");
+    auto swap = namedChild(engine, engine.root(), HierarchyId.location, "Swap (logical size)");
     assert(swap.bytes == [800, 800]);
     auto device = namedChild(engine, swap, HierarchyId.location, "On swap device");
     assert(device.bytes == [300, 300]);

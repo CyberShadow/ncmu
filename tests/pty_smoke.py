@@ -174,7 +174,7 @@ def navigation(binary, fixture):
         assert screen.display[8][47] == "▏", screen.display[8]
         assert name_text(screen.display[8][57:]).endswith("RAM + swap"), screen.display[8]
         terminal.tree_row("Cached files")
-        terminal.tree_row("Swap")
+        terminal.tree_row("Swap (logical size)")
 
         terminal.key(b"3")
         terminal.tree_row("user.slice")
@@ -199,8 +199,8 @@ def navigation(binary, fixture):
         terminal.key(HOME)
 
         terminal.key(b"2")
-        terminal.select("Swap")
-        assert "Swapped data, counted at its size" in terminal.panel(), terminal.panel()
+        terminal.select("Swap (logical size)")
+        assert "Swapped data at its logical size" in terminal.panel(), terminal.panel()
         terminal.key(b"l")
         terminal.tree_row("Compressed in RAM")
         terminal.tree_row("On swap device")

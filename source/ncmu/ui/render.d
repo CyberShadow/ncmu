@@ -293,6 +293,28 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
     return frame;
 }
 
+/// How far zswap shrank the data, where the model has both of its sizes.
+private string compression(const Model model, ref ViewState state)
+{
+    long size(Node parent, HierarchyId hierarchy, string name, out Node child)
+    {
+        foreach (node; state.engine.children(parent, hierarchy).order[state.accounting])
+            if (model.hierarchies[hierarchy].names[node.step.node] == name)
+            {
+                child = node;
+                return node.bytes[state.accounting];
+            }
+        return 0;
+    }
+
+    Node swap, stored, pool;
+    if (!size(state.engine.root(), HierarchyId.location, "Swap", swap))
+        return null;
+    auto logical = size(swap, HierarchyId.location, "Compressed in RAM", stored);
+    auto physical = size(state.engine.root(), HierarchyId.type, "Zswap pool (holds compressed swap)", pool);
+    return logical && physical ? format!" (%.1f:1 compression)"(cast(double) logical / physical) : null;
+}
+
 private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Row row,
     Node root, ref ViewState state, const Model model, const(TypeInfo)[] slots)
 {
@@ -345,12 +367,12 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
             metric("Unplaced:", places[Place.unknown]);
         auto placement = node.constraints[HierarchyId.location].node;
         if (node.parent is null)
-            paragraph("RAM plus swapped data at its original size. " ~
-                "The zswap pool under RAM holds the compressed part of it.");
+            paragraph("RAM (physical) + swapped-out data (logical size).");
+        else if (model.hierarchies[HierarchyId.location].names[placement] == "Compressed in RAM")
+            paragraph("Logical size. Its physical cost is under RAM > Zswap pool" ~
+                compression(model, state) ~ ".");
         else if (placement != 0 && placement != model.ram)
-            paragraph("Swapped data, counted at its size before compression.");
-        if (model.hierarchies[HierarchyId.location].names[placement] == "Compressed in RAM")
-            paragraph("The RAM that holds it is the zswap pool, listed under RAM.");
+            paragraph("Swapped data at its logical size, before compression.");
 
         metric("Fair:", node.bytes[Accounting.fair]);
         metric("Represented:", node.bytes[Accounting.represented]);
@@ -448,8 +470,8 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
             case "Process memory (anonymous)": paragraph("Process memory without a backing file, including stacks and heaps."); break;
             case "Kernel": paragraph("Memory used by the kernel for its own data and structures."); break;
             case "Zswap pool (holds compressed swap)":
-                paragraph("RAM holding the compressed copies of swapped pages. " ~
-                    "Swap counts the same pages at their original size.");
+                paragraph("Physical RAM holding compressed swap. Its logical size is under Swap > " ~
+                    "Compressed in RAM" ~ compression(model, state) ~ ".");
                 break;
             case "In-memory files (tmpfs, shm)": paragraph("Temporary files and shared memory stored in RAM."); break;
             case "Free": paragraph("RAM currently unused."); break;
@@ -510,8 +532,9 @@ private string[] helpLines(int width, ref const ViewState state, const Model mod
         "i    Toggle panel       Ctrl-L    Redraw       q    Quit at the top",
         "? / F1    Open help",
         "",
-        "The total is RAM plus swapped data at its original size. " ~
-            "The zswap pool under RAM holds the compressed part.",
+        "The total is RAM (physical) + swapped-out data (logical size). " ~
+            "Data compressed in RAM counts twice: its logical size under Swap, " ~
+            "and its physical cost under RAM as the zswap pool.",
         "Bars share the view root's scale. Grey marks the parent span in 256-colour mode.",
         "Colours show composition in the colouring dimension. Hatching marks uncertain bytes.",
         "▸ by … on an expanded row names how its children are grouped.",

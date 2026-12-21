@@ -523,11 +523,11 @@ unittest // The start view splits by Location, opens RAM by Type and leaves Swap
     {
         return view.rows.filter!(row => row.parent is parent).map!(row => row.name).array;
     }
-    assert(under(root) == ["RAM", "Swap"]);
-    auto ram = view.select("RAM");
+    assert(under(root) == ["RAM (physical)", "Swap (logical size)"]);
+    auto ram = view.select("RAM (physical)");
     assert(view.state.effectiveSplit(ram) == HierarchyId.type);
     assert(under(ram)[0] == "Cached files");
-    auto swap = view.select("Swap");
+    auto swap = view.select("Swap (logical size)");
     assert(view.rows[view.state.selected].marker == Marker.collapsed);
 
     view.press(Navigate.right);
@@ -541,7 +541,7 @@ unittest // The breadcrumb does not mark the default continuation after Location
 {
     auto view = TestView.fixture();
     auto cache = view.select("Cached files");
-    assert(view.state.breadcrumb(cache) == "RAM + swap › RAM › Cached files");
+    assert(view.state.breadcrumb(cache) == "RAM + swap › RAM (physical) › Cached files");
 }
 
 unittest // A Unit split is inherited through a nested unit.
@@ -633,13 +633,13 @@ unittest // The breadcrumb marks the switch to File but omits successive Type an
     view.press(Navigate.right);
     auto documents = view.select("documents");
     assert(documents.parent is mount);
-    assert(view.state.breadcrumb(documents) == "RAM + swap › RAM › Cached files › File data ›by file› / › documents");
+    assert(view.state.breadcrumb(documents) == "RAM + swap › RAM (physical) › Cached files › File data ›by file› / › documents");
 }
 
 unittest // An exhausted split reports why and leaves other splits available.
 {
     auto view = TestView.fixture();
-    auto ram = view.select("RAM");
+    auto ram = view.select("RAM (physical)");
     assert(!view.state.split(ram, HierarchyId.location, TestView.height));
     assert(view.state.message == "Location is fully split here");
     assert(view.state.effectiveSplit(ram) == HierarchyId.type);
@@ -758,7 +758,7 @@ unittest // Isolating a row folds everything beside its ancestry and expands its
     import std.string : join;
 
     auto view = TestView.fixture();
-    auto ram = view.select("RAM");
+    auto ram = view.select("RAM (physical)");
     auto cache = view.select("Cached files");
     view.press(Navigate.toggle);
     view.state.isolate(cache, TestView.height);
@@ -772,7 +772,7 @@ unittest // Isolating a row folds everything beside its ancestry and expands its
             assert(row.node is ram || row.marker != Marker.expanded || row.parent is null);
         }
     // Swap is the only other child of the root, so no summary row can stand for it.
-    assert(outside == ["RAM + swap", "RAM", "+4 more", "Swap"], outside.join(", "));
+    assert(outside == ["RAM + swap", "RAM (physical)", "+4 more", "Swap (logical size)"], outside.join(", "));
     assert(view.rows.length > outside.length + 1);
 
     // At the view root this is the initial layout.

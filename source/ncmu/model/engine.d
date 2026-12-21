@@ -62,6 +62,18 @@ final class Node
     package bool[hierarchyCount] redundant;
 }
 
+// The total adds physical memory to data at the size it had before swapping,
+// which the two top locations' names have to tell.
+private string locationLabel(string name)
+{
+    switch (name)
+    {
+        case "RAM": return "RAM (physical)";
+        case "Swap": return "Swap (logical size)";
+        default: return name;
+    }
+}
+
 final class Engine
 {
     const Model model;
@@ -296,7 +308,8 @@ final class Engine
                 child.step = Step(hierarchy, id, kind);
                 child.key = node.key ~ '\x1f' ~ hierarchyChar(hierarchy) ~ id.to!string ~ cast(char) kind;
                 child.name = kind == StepKind.direct ? h.directLabel
-                    : kind == StepKind.unknown ? "<not attributed>" : h.names[id];
+                    : kind == StepKind.unknown ? "<not attributed>"
+                    : hierarchy == HierarchyId.location ? locationLabel(h.names[id]) : h.names[id];
                 child.role = kind == StepKind.unknown ? Role.remainder : h.roles[id];
                 child.prunedCount = kind == StepKind.unknown ? 0 : h.prunedCounts[id];
                 child.constraints = node.constraints;
