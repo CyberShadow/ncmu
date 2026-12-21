@@ -96,6 +96,7 @@ class World:
         self.containers = {}
         self.on_container = {}
         self.sb = self.struct(s_root=self.cell(0), s_roots=self.struct(first=self.cell(0)))
+        self.sb.s_list = self.linked_list_node()
         self.census = FakeCensus(self)
         self.report = {"fs": "btrfs", "superblock": 0, "inode_slab": {"cache": "btrfs_inode"}}
         self.roots = {}
@@ -112,6 +113,12 @@ class World:
         obj = Struct(**fields)
         obj.address_ = self.allocate(obj)
         return obj
+
+    def linked_list_node(self):
+        node, neighbour = (self.struct(next=self.cell(0), prev=self.cell(0)) for _ in range(2))
+        for link, other in ((node, neighbour), (neighbour, node)):
+            link.next.raw = link.prev.raw = other.address_
+        return node
 
     def read(self, address, length):
         return self.memory[address][:length]
@@ -543,6 +550,14 @@ class DentryWalkTest(unittest.TestCase):
             published = counts(1, 0, 1)
             self.check(world, connected=published, btrfs={5: published},
                        gaps={"dentry.detached": 1})
+
+    def test_20_unmounted_before_dentry_walk(self):
+        for world in self.worlds():
+            node = world.sb.s_list
+            node.next.raw = node.prev.raw = node.address_
+            world.census.visit_dentries(world.sb, world.roots, world.report)
+            self.assertEqual(world.census.gaps, {"dentry_roots.detached": 1})
+            self.assertFalse(any(world.report["dentries"]["connected"].values()))
 
 
 if __name__ == "__main__":

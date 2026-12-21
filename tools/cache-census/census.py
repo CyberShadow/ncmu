@@ -694,9 +694,7 @@ class Census:
                 print(f"{self.visited:,} inodes visited in {now - self.started:.1f}s{nodes}",
                       file=sys.stderr, flush=True)
                 self.progress = now
-        self.contexts[key] = (tree, kind, roots, report)
-        if self.dentry_budget is not None:
-            self.visit_dentries(sb, roots, report)
+        self.contexts[key] = (sb, tree, kind, roots, report)
         return report
 
     def scan_folios(self):
@@ -876,7 +874,7 @@ class Census:
                 require(value(inode) and address(inode.i_data) == mapping)
                 sb = value(inode.i_sb)
                 require(sb in self.contexts)
-                tree, kind, roots, report = self.contexts[sb]
+                _, tree, kind, roots, report = self.contexts[sb]
                 row, _ = self.read_inode(inode, sb, tree, kind, walk=False)
                 row["superblock"] = report["superblock"]
                 self.add_folios(inode, sb, roots, row, tally)
@@ -1090,6 +1088,8 @@ class Census:
         sizes = (self.slab_before["dentry"]["objsize"] or 0, inode_size or 0)
         accepted = DentrySubtree()
         try:
+            # The filesystem may have been unmounted since its inode walk.
+            require(list_linked(sb.s_list, address(sb.s_list)), "detached")
             root = sb.s_root.read_()
             if value(root) and self.dentry_remaining:
                 self.dentry_remaining -= 1
@@ -1241,6 +1241,11 @@ class Census:
         if self.folio_min_bytes is not None:
             self.finish_folios()
         top_rows = self.resolve_top(best)
+        if self.dentry_budget is not None:
+            # The dentry walk takes minutes. Finish the inode lists first so
+            # that they stay close to the page scan and to each other.
+            for sb, _, _, roots, report in self.contexts.values():
+                self.visit_dentries(sb, roots, report)
         xarray = self.xarray_report() if self.xa_budget is not None else None
         dentries = self.dentry_report() if self.dentry_budget is not None else None
         slabs = self.slabs_report(xarray, dentries)
