@@ -28,12 +28,29 @@ def name_text(line):
     return re.sub(r" ▸ by \w+$", "", line.rstrip())
 
 
+class Screen(pyte.Screen):
+    """pyte with CSI S, which ncurses uses to shift rows and pyte ignores."""
+
+    def scroll_up(self, count=1):
+        self.save_cursor()
+        margins = self.margins
+        self.cursor.y = margins.bottom if margins else self.lines - 1
+        # pyte passes 0 for an omitted parameter, which means one row.
+        for _ in range(count or 1):
+            self.index()
+        self.restore_cursor()
+
+
+class ByteStream(pyte.ByteStream):
+    csi = {**pyte.ByteStream.csi, "S": "scroll_up"}
+
+
 class Terminal:
     def __init__(self, master, process):
         self.master = master
         self.process = process
-        self.screen = pyte.Screen(100, 30)
-        self.stream = pyte.ByteStream(self.screen)
+        self.screen = Screen(100, 30)
+        self.stream = ByteStream(self.screen)
         self.frames = 0
         self.pending = b""
         self.output = bytearray()
