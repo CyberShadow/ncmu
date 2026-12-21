@@ -32,6 +32,7 @@ struct Hierarchy
     bool hasLeafMap;
     HierarchyId[][uint] hints;
     string[uint] kernel;
+    string[uint] notes;
 
     uint[] depths;
     bool[] terminal;

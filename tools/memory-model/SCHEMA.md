@@ -58,6 +58,10 @@ hierarchy. Pruned values pair with pruned values, with counts and
 labels local to each hierarchy. Outside and remainder values pair by
 role and name. Report mismatches at the offending leaf-map entry.
 
+Any hierarchy can have a `notes` map from decimal node indices to text
+explaining that node. The details panel shows it on rows standing for the
+node, in place of the generic explanation of the node's role.
+
 The Type hierarchy can have a `hints` map from decimal node indices to
 ordered continuation hierarchy IDs and a `kernel` map from decimal node
 indices to kernel terminology. Hints apply after Type is exhausted.
@@ -128,6 +132,7 @@ floating-point numbers and booleans are invalid for these fields.
 | | `role` | Optional array of role strings or null entries |
 | | `count` | Optional object mapping decimal node IDs to positive integers |
 | | `leaf` | Optional array of node IDs, or null |
+| | `notes` | Optional object mapping decimal node IDs to strings |
 | Type hierarchy only | `hints` | Optional object mapping decimal node IDs to arrays of known hierarchy IDs |
 | | `kernel` | Optional object mapping decimal node IDs to strings |
 | Block | `source` | String |
@@ -230,6 +235,14 @@ ordered factors. Type and File must use identity column values.
 | Slab | location, unit, process, state | type, file |
 | vmalloc | location, unit, process, state, file | type |
 | Logical swap | type, process, file, state | location, unit |
+
+Each census superblock is named `device — mount (type)`, using the
+kernel's superblock ID as the device and the shortest mount point, e.g.
+`nvme1n1p2 — / (btrfs)`. The device is left out where the ID repeats the
+filesystem type, and an unmounted superblock reads `not mounted (type)`.
+Superblocks sharing a name get their device number appended. The name's
+File node carries a note with the superblock index, device number and
+mount points. Paths below it are relative to the filesystem root.
 
 To reverse a reported namespace path, match raw mount-point prefixes
 at component boundaries before checking path syntax. Only the first

@@ -158,6 +158,33 @@ def lower_bound(exact, nonexact):
     return bound
 
 
+def superblock_labels(superblocks):
+    """Name each superblock by device, shortest mount point and filesystem type."""
+    labels = {}
+    for sb in superblocks:
+        point = min((mount["point"] for mount in sb["mounts"]), key=lambda p: (len(p), p), default="not mounted")
+        label = f"{point} ({sb['fs']})"
+        # s_id of a filesystem without a backing device repeats its type.
+        if sb["id"] != sb["fs"]:
+            label = f"{sb['id']} — {label}"
+        labels[sb["superblock"]] = label
+    shared = {label for label, count in Counter(labels.values()).items() if count > 1}
+    for sb in superblocks:
+        if labels[sb["superblock"]] in shared:
+            labels[sb["superblock"]] += f" [{sb['device']}]"
+    return labels
+
+
+def superblock_note(sb):
+    note = f"Superblock {sb['superblock']}, device {sb['device']}."
+    points = sorted({mount["point"] for mount in sb["mounts"]}, key=lambda p: (len(p), p))
+    if points:
+        note += " Mounted at " + ", ".join(points[:3])
+        note += f" and {len(points) - 3} more." if len(points) > 3 else "."
+        note += " Paths below start at the filesystem root."
+    return note
+
+
 def census_rows(census, notes):
     census = normalize_source_json(census)
     disk = {}
@@ -165,7 +192,7 @@ def census_rows(census, notes):
     slab = defaultdict(dict)
     page = census["page_size"]
     supers = {r["superblock"]: r for r in census["superblocks"]}
-    names = {sid: Generated(f"{sb['fs']} [{sid}]") for sid, sb in supers.items()}
+    names = {sid: Generated(label) for sid, label in superblock_labels(census["superblocks"]).items()}
     mounts = {sid: recorded_roots(sb["mounts"], names[sid].name, notes["noncanonical_mounts"])
               for sid, sb in supers.items()}
     recorded_points = {sid: tuple(mount["point"].rstrip("/") for mount in sb["mounts"])
@@ -419,6 +446,11 @@ def merge(model, census, census_date=None):
         if any(diff):
             rows[encode(typ, (UNIDENTIFIED,))] = diff
     slab_block["factors"][1] = make_factor(("type", "file"), rows)
+    census = normalize_source_json(census)
+    labels = superblock_labels(census["superblocks"])
+    for sb in census["superblocks"]:
+        if entry := file_nodes.get((0, labels[sb["superblock"]])):
+            file_tree.setdefault("notes", {})[str(entry[1])] = superblock_note(sb)
     dentry = hierarchy_paths(type_tree).get((*SLAB, "dentry"))
     if dentry is not None:
         type_tree.setdefault("hints", {})[str(dentry)] = ["file"]

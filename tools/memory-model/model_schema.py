@@ -262,7 +262,7 @@ def check_model(model):
                 path + ".hierarchies", f"expected {ids}")
         for h, (hierarchy, expected_id) in enumerate(zip(dimension["hierarchies"], ids)):
             prefix = f"{path}.hierarchies[{h}]"
-            optional = dict(role=list, count=dict, leaf=(list, type(None)))
+            optional = dict(role=list, count=dict, leaf=(list, type(None)), notes=dict)
             if dim == "type":
                 optional.update(hints=dict, kernel=dict)
             check_fields(hierarchy, prefix, dict(id=str, label=str, key=str, direct_label=str,
@@ -302,10 +302,11 @@ def check_model(model):
                 for i, hint in enumerate(hints):
                     require(type(hint) is str and hint in hierarchy_ids,
                             f"{hint_path}[{i}]", "unknown hierarchy")
-            for node, term in hierarchy.get("kernel", {}).items():
-                term_path = f"{prefix}.kernel[{node}]"
-                check_node_key(node, len(names), term_path)
-                require(type(term) is str, term_path, "expected string")
+            for field in ("kernel", "notes"):
+                for node, text in hierarchy.get(field, {}).items():
+                    text_path = f"{prefix}.{field}[{node}]"
+                    check_node_key(node, len(names), text_path)
+                    require(type(text) is str, text_path, "expected string")
             leaf = hierarchy.get("leaf")
             if leaf is not None:
                 for i, node in enumerate(leaf):

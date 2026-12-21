@@ -64,6 +64,17 @@ unittest // Load the same fixture in the gzip distribution format.
     assertFixture(loadModel(path));
 }
 
+unittest // Any hierarchy can carry node notes, keyed by an existing node.
+{
+    auto document = fixture();
+    // Dimension 4 is File.
+    auto file = &document["dimensions"].array[4]["hierarchies"].array[0];
+    (*file)["notes"] = JSONValue(["1": "a note"]);
+    assert(parseModel(document.toString()).hierarchies[HierarchyId.file].notes == [1u: "a note"]);
+    (*file)["notes"] = JSONValue(["100000": "a note"]);
+    assertRejected(document, `$.dimensions[4].hierarchies[0].notes["100000"]`);
+}
+
 unittest // Either accounting column may disagree with the block totals.
 {
     foreach (column; ["fair", "represented"])

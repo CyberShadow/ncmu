@@ -130,6 +130,18 @@ unittest // A Type hint is reported as a continuation in the selected row's pane
     assert(panel.canFind("Split by: File (continued from Type)"), panel);
 }
 
+unittest // A node's model note is loaded and shown in the panel.
+{
+    auto parsed = parseModel(readText("tests/fixtures/model.json"));
+    auto hierarchy = &parsed.hierarchies[HierarchyId.file];
+    auto mount = cast(uint) hierarchy.names.countUntil("/");
+    hierarchy.notes[mount] = "Superblock 25, device 0:35.";
+
+    auto view = Navigation(100, 30, parsed);
+    view.selectRow("/");
+    assert(view.panelText().canFind("Superblock 25, device 0:35."), view.panelText());
+}
+
 unittest // Unattributed rows are hatched and explain which observations are separate.
 {
     auto view = Navigation(100, 30);

@@ -397,6 +397,8 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
                     model.hierarchies[node.step.hierarchy].label ~ ".");
             }
         }
+        else if (auto note = state.engine.note(node))
+            paragraph(note);
         else
             final switch (node.role)
             {

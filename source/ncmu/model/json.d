@@ -179,7 +179,7 @@ private struct Loader
     Hierarchy readHierarchy(size_t index, DimensionId dim, HierarchyId hierarchyId, string path)
     {
         auto f = select!(["id", "label", "key", "direct_label", "parent", "name",
-            "role", "count", "leaf", "hints", "kernel"], 6)(index, path);
+            "role", "count", "leaf", "hints", "kernel", "notes"], 6)(index, path);
         enforce(id!HierarchyId(f[0], memberPath(path, "id")) == hierarchyId, memberPath(path, "id") ~ ": unexpected hierarchy");
         Hierarchy h;
         h.dimension = dim;
@@ -265,18 +265,25 @@ private struct Loader
         if (f[10])
         {
             enforce(dim == DimensionId.type, memberPath(path, "kernel") ~ ": unknown field");
-            foreach (_, entry; items(f[10], Kind.object, memberPath(path, "kernel")))
-            {
-                auto where = memberPath(memberPath(path, "kernel"), tokens[entry].key);
-                auto node = cast(uint) decimal(tokens[entry].key, where, h.names.length - 1);
-                enforce(node !in h.kernel, where ~ ": duplicate JSON key");
-                h.kernel[node] = str(entry, where);
-            }
+            readNodeTexts(f[10], h.kernel, h.names.length, memberPath(path, "kernel"));
         }
+        if (f[11])
+            readNodeTexts(f[11], h.notes, h.names.length, memberPath(path, "notes"));
         h.prepare();
         if (dim == DimensionId.location)
             checkLocation(h, path);
         return h;
+    }
+
+    void readNodeTexts(size_t index, ref string[uint] texts, size_t nodes, string path)
+    {
+        foreach (_, entry; items(index, Kind.object, path))
+        {
+            auto where = memberPath(path, tokens[entry].key);
+            auto node = cast(uint) decimal(tokens[entry].key, where, nodes - 1);
+            enforce(node !in texts, where ~ ": duplicate JSON key");
+            texts[node] = str(entry, where);
+        }
     }
 
     void checkLocation(ref const Hierarchy h, string path)

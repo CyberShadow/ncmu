@@ -114,7 +114,8 @@ def census():
     return dict(
         captured_at="2026-03-02", page_size=PAGE,
         superblocks=[dict(
-            kind="disk", pages=3, superblock=1, fs="btrfs", btrfs_tree_pages_in_list=1,
+            kind="disk", pages=3, superblock=1, fs="btrfs", id="sda1", device="0:35",
+            btrfs_tree_pages_in_list=1,
             btrfs_roots={"5": 2}, mounts=[dict(point="/mnt", root="/volume")],
             inode_slab=dict(cache="inode_cache", attributed_bytes=5 * 128),
             dentries=dict(total=dict(positive=10, negative=0, cursors=0)),
@@ -476,7 +477,47 @@ class FixtureTests(unittest.TestCase):
         self.assertIn("/mnt/bad%FF: 1,400 / 1,400", result.stdout.decode("utf-8"))
 
 
+def indexed_labels(superblocks):
+    return {sb["superblock"]: f"{sb['fs']} [{sb['superblock']}]" for sb in superblocks}
+
+
+class SuperblockLabelTests(unittest.TestCase):
+    def superblock(self, index, fs, id_, *points):
+        return dict(superblock=index, fs=fs, id=id_, device=f"0:{index}",
+                    mounts=[dict(point=point, root="/") for point in points])
+
+    def test_labels_name_device_shortest_mount_and_type(self):
+        labels = MERGE["superblock_labels"]([
+            self.superblock(1, "btrfs", "nvme1n1p2", "/nix/store", "/", "/home"),
+            self.superblock(2, "tmpfs", "tmpfs", "/tmp"),
+            self.superblock(3, "ext4", "sdb1"),
+            self.superblock(4, "proc", "proc"),
+            self.superblock(5, "proc", "proc"),
+        ])
+        self.assertEqual(labels, {
+            1: "nvme1n1p2 — / (btrfs)", 2: "/tmp (tmpfs)", 3: "sdb1 — not mounted (ext4)",
+            4: "not mounted (proc) [0:4]", 5: "not mounted (proc) [0:5]",
+        })
+
+    def test_merge_notes_superblock_numbers_on_its_file_node(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            synthetic_capture(directory)
+            model = MERGE["merge"](build(directory, 0), census())
+        tree = hierarchies(model)["file"][0]
+        node = node_paths(tree).index(("sda1 — /mnt (btrfs)",))
+        self.assertEqual(tree["notes"][str(node)],
+                         "Superblock 1, device 0:35. Mounted at /mnt. Paths below start at the filesystem root.")
+
+
 class CaptureTests(unittest.TestCase):
+    """Placement tests name superblocks by index, independently of their mounts."""
+
+    def setUp(self):
+        stub = patch.dict(MERGE["census_rows"].__globals__, superblock_labels=indexed_labels)
+        stub.start()
+        self.addCleanup(stub.stop)
+
     @classmethod
     def setUpClass(cls):
         with TemporaryDirectory() as temporary:
@@ -1149,7 +1190,7 @@ class CaptureTests(unittest.TestCase):
             with gzip.open(merged_path, "rt", encoding="utf-8") as stream:
                 merged = load_model(stream)
             rows = named_rows(merged, blocks(merged)["Unmapped disk cache"]["factors"][1])
-            self.assertEqual(rows[DISK, ("btrfs [1]", "volume", "café [17:2]")], (PAGE, PAGE))
+            self.assertEqual(rows[DISK, ("sda1 — /mnt (btrfs)", "volume", "café [17:2]")], (PAGE, PAGE))
 
     def test_merge_adds_btrfs_metadata_file_hint(self):
         before, = hierarchies(self.model)["type"]

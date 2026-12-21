@@ -137,6 +137,13 @@ final class Engine
         return model.hierarchies[HierarchyId.type].kernel.get(node.constraints[HierarchyId.type].node, null);
     }
 
+    /// The model's note on the hierarchy node this row stands for.
+    string note(const Node node) const
+    {
+        return node.step.kind == StepKind.value
+            ? model.hierarchies[node.step.hierarchy].notes.get(node.step.node, null) : null;
+    }
+
     private uint dimensionValue(const Node node, DimensionId dimension) const
     {
         auto hierarchies = model.dimensions[dimension].hierarchies;
