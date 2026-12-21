@@ -48,16 +48,16 @@ def write_words(directory, name, words):
         stream.write(struct.pack(f"<{len(words)}Q", *words))
 
 
-def synthetic_capture(directory):
+def synthetic_capture(directory, meminfo=(), cgroups=None, status=(), present=13):
     # Four anonymous pages (one shared), five unmapped file pages and four
     # free PFNs. The meminfo budget includes a slab allocation and boot reserve.
     mem = dict(MemTotal=48, MemFree=4, AnonPages=16, Cached=20, Slab=8,
                Shmem=0, SwapCached=0, Buffers=0, PageTables=0, SecPageTables=0,
                KernelStack=0, Percpu=0, VmallocUsed=0, GPUActive=0, Hugetlb=0,
-               Zswap=0, Zswapped=0, SwapTotal=12, SwapFree=4)
+               Zswap=0, Zswapped=0, SwapTotal=12, SwapFree=4) | dict(meminfo)
     globals_ = {
         "/proc/meminfo": "\n".join(f"{key}: {value} kB" for key, value in mem.items()),
-        "/proc/zoneinfo": "Node 0, zone Normal\n  start_pfn: 0\n  spanned 13\n  present 13\n",
+        "/proc/zoneinfo": f"Node 0, zone Normal\n  start_pfn: 0\n  spanned 13\n  present {present}\n",
         "/proc/iomem": "",
         "/proc/self/mountinfo": "1 0 0:1 / /mnt rw - ext4 /dev/test rw\n",
         "/proc/slabinfo": "slabinfo - version: 2.1\n# name\n"
@@ -66,15 +66,19 @@ def synthetic_capture(directory):
         "/proc/vmallocinfo": "",
     }
     write_capture(directory, "global", [dict(path=path, text=data) for path, data in globals_.items()])
-    write_capture(directory, "cgroups", [dict(path="/", inode=1, files={})])
+    write_capture(directory, "cgroups",
+                  cgroups or [dict(path="/", inode=1, files={"memory.stat": ""})])
     write_capture(directory, "fds", [])
     write_capture(directory, "files", [
         dict(dev=1, inode=inode, path=f"/mnt/{name}", cache=pages)
         for inode, name, pages in ((1, "large", 3), (2, "small%", 1), (3, "bad\udcff", 1))
     ])
+    status = dict(status)
     write_capture(directory, "processes", [
-        dict(pid=10, comm="shell", ppid=0), dict(pid=11, comm="launcher", ppid=0),
-        dict(pid=20, comm="worker", ppid=10), dict(pid=21, comm="worker", ppid=11),
+        row | status.get(row["pid"], {}) for row in (
+            dict(pid=10, comm="shell", ppid=0), dict(pid=11, comm="launcher", ppid=0),
+            dict(pid=20, comm="worker", ppid=10), dict(pid=21, comm="worker", ppid=11),
+        )
     ])
     offset = 0
     maps, index, words = [], [], []
@@ -525,6 +529,45 @@ class CaptureTests(unittest.TestCase):
             synthetic_capture(directory)
             cls.model = build(directory, 0)
             cls.pruned = build(directory, 3 * PAGE)
+
+    def test_kernel_memory_is_split_by_process_only_where_measured(self):
+        def process(cgroup, table_kb, threads):
+            return dict(cgroup=f"0::{cgroup}\n", status=f"VmPTE:\t{table_kb} kB\nThreads:\t{threads}\n")
+
+        def group(path, inode, tables, stacks):
+            return dict(path=path, inode=inode, files={
+                "memory.stat": f"pagetables {tables * 1024}\nkernel_stack {stacks * 1024}"})
+
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            synthetic_capture(
+                directory, meminfo=dict(MemTotal=200, AnonPages=8, PageTables=12, KernelStack=64, Percpu=4),
+                cgroups=[group("/", 1, 12, 64), group("/a", 2, 8, 48),
+                         dict(path="/a/no-controller", inode=3, files={})],
+                # PID 10 claims more page tables than the root unit holds.
+                present=50, status={10: process("/", 100, 1), 20: process("/a", 2, 1),
+                        21: process("/a/no-controller", 3, 1)})
+            model = build(directory, 0)
+        rows = named_rows(model, blocks(model)["Measured"]["factors"][0])
+        found = {}
+        for (typ, _, unit, process_path, _, _), (fair, represented) in rows.items():
+            if typ[0] == "Kernel":
+                self.assertEqual(fair, represented)
+                found[typ[1], unit, process_path[-1]] = fair // 1024
+        self.assertEqual(found, {
+            ("Page tables", ("<root>",), "shell (10)"): 4,
+            ("Page tables", ("a",), "worker (20)"): 2,
+            ("Page tables", ("a",), "worker (21)"): 3,
+            ("Page tables", ("a",), "<unknown>"): 3,
+            ("Thread stacks", ("<root>",), "shell (10)"): 16,
+            ("Thread stacks", ("a",), "worker (20)"): 16,
+            ("Thread stacks", ("a",), "worker (21)"): 16,
+            ("Thread stacks", ("a",), "<unknown>"): 16,
+            ("Per-CPU data", ("<unknown>",), "<not owned by a process>"): 4,
+        })
+        for tree in hierarchies(model)["process"]:
+            node = tree["name"].index("<not owned by a process>")
+            self.assertIn("no owning process", tree["notes"][str(node)])
 
     def test_each_factor_sums_to_block_totals(self):
         self.assertEqual(set(blocks(self.model)),

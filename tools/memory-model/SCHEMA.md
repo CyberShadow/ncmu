@@ -97,6 +97,24 @@ combined total includes physical RAM, including its compressed swap
 pool, plus logical swap. The logical swap rows use Swap location
 children to distinguish compressed and on-device backing.
 
+## Kernel memory and processes
+
+The snapshot builder gives two kinds of kernel memory to processes.
+Page tables come from `VmPTE` (plus `VmPMD` where present) in
+`/proc/PID/status`. Thread stacks are the `Threads` count times the 16 KiB
+x86-64 kernel stack size, since `status` and `smaps` report no per-process
+stack size. A process's bytes count against the nearest enclosing cgroup
+with a `memory.stat`. Each cgroup's existing page-table and stack budget is
+split among its processes, scaled down where their claims exceed it, and
+the rest goes to `<unknown>`. Type and Unit totals do not change.
+
+All other kernel memory (slab, vmalloc, per-CPU data, secondary page
+tables, GPU memory and huge pages) takes the Process value
+`<not owned by a process>`, with role `outside` and a note saying why.
+`<none>` remains the value for memory outside the kernel that no process
+uses, and `<unknown>` and `<not attributed>` mean an owner was not
+identified.
+
 ## Census enrichment
 
 The census merge replaces the type/file factor of the unmapped disk

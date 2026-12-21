@@ -36,6 +36,10 @@ the producer's filesystem decoding. The model tools normalize those
 names to UTF-8 with surrogateescape when reading the source JSON.
 
 The commands use sudo to read the private root-owned capture and census.
+Page tables and thread stacks are attributed to processes from each
+`/proc/PID/status`. Other kernel memory has no owning process. See
+[the schema](memory-model/SCHEMA.md#kernel-memory-and-processes).
+
 The builder emits schema-v3 factors and prunes small file, PID and vmalloc-caller values at
 1 MiB by default. Change the threshold with `--threshold BYTES`.
 Slab cache names survive pruning so the merge can read each cache budget.

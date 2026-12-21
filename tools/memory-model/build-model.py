@@ -24,6 +24,7 @@ from model_schema import (
 
 
 PAGE = 4096
+THREAD_SIZE = 16 * 1024  # x86-64 kernel stack per thread, without KASAN.
 PFNS = 67_498_495
 CHUNK = 1 << 20
 MASK = (1 << 55) - 1
@@ -280,7 +281,12 @@ def load_processes(directory):
         if "/" not in prefix:
             argv0 = prefix
         program = os.path.basename(argv0) or comm
+        # status is absent for a process that exited during capture. Kernel
+        # threads have no VmPTE. VmPMD predates its inclusion in VmPTE.
+        status = dict(re.findall(r"^(VmPTE|VmPMD|Threads):\s+(\d+)", row.get("status", ""), re.M))
         processes[pid] = dict(comm=comm, program=program, ppid=row.get("ppid", 0),
+                              page_table_bytes=(int(status.get("VmPTE", 0)) + int(status.get("VmPMD", 0))) * 1024,
+                              stack_bytes=int(status.get("Threads", 0)) * THREAD_SIZE,
                               uid=row.get("uid"),
                               unit=row.get("cgroup", "::").removesuffix("\n").split("::", 1)[-1],
                               rollup=row.get("smaps_rollup", ""))
@@ -341,6 +347,10 @@ def unit_weights(groups, field, metric):
 
 
 NONE = (Generated("<none>", "outside"),)
+UNOWNED = (Generated("<not owned by a process>", "outside"),)
+UNOWNED_NOTE = ("The kernel records no owning process for this memory: caches, per-CPU data and "
+                "driver buffers serve the whole system. In <unknown> and <not attributed>, an owner "
+                "exists but was not identified.")
 UNKNOWN = (Generated("<unknown>", "remainder"),)
 NA = (Generated("<n/a>", "outside"),)
 ROOT = (Generated("<root>"),)
@@ -624,20 +634,44 @@ def snapshot(directory, threshold, stats, stage):
     for typ, n in extras.items():
         add(main, (typ, RAM, NA, NONE, NONE, NA), n, n)
 
-    def unit_marginal(weights, typ, location, budget):
+    def unit_marginal(weights, typ, location, budget, process=NONE):
         rows = {}
         for path, n in weights.items():
             if n > 0:
-                add(rows, (typ, location, units[unit_by_path[path]], NONE, NONE, NA), n, n)
-        fitted = fit(rows, budget, (typ, location, UNKNOWN, NONE, NONE, NA))
+                add(rows, (typ, location, units[unit_by_path[path]], process, NONE, NA), n, n)
+        fitted = fit(rows, budget, (typ, location, UNKNOWN, process, NONE, NA))
         return fitted, [summarize(rows), summarize(fitted), sum(n for n in weights.values() if n < 0)]
 
+    # A task is charged to its nearest cgroup with a memory controller.
+    def charged_unit(path):
+        while path not in unit_by_path or "memory.stat" not in groups[unit_by_path[path]]["files"]:
+            path = os.path.dirname(path)
+        return units[unit_by_path[path]]
+
+    def by_process(rows, field):
+        """Split each unit's bytes among its processes, leaving the rest unknown."""
+        claims = defaultdict(dict)
+        for pid, process in processes.items():
+            if process[field]:
+                claims[charged_unit(process["unit"])][procs[pid]] = process[field]
+        result = {}
+        for (typ, location, unit, _, file, status), (size, _) in rows.items():
+            shares = capped(claims.get(unit, {}), size)
+            for process, n in shares.items():
+                add(result, (typ, location, unit, process, file, status), n, n)
+            rest = size - sum(shares.values())
+            add(result, (typ, location, unit, UNKNOWN, file, status), rest, rest)
+        return result
+
+    per_process = {labels[TABLES]: "page_table_bytes", generated("Kernel", "Thread stacks"): "stack_bytes"}
     kernel_units = {}
     stats["kernel_unit_marginals"] = {}
     for typ, (mem_key, stat_key) in kernel.items():
         weights = unit_weights(groups, "memory.stat", lambda s: counters(s).get(stat_key, 0))
-        fitted, sizes = unit_marginal(weights, typ, RAM, mem[mem_key])
+        fitted, sizes = unit_marginal(weights, typ, RAM, mem[mem_key], UNOWNED)
         stats["kernel_unit_marginals"][typ[-1].name] = sizes
+        if typ in per_process:
+            fitted = by_process(fitted, per_process[typ])
         (kernel_units if typ in (SLAB_TYPE, VMALLOC) else main).update(fitted)
 
     zswap = (ZSWAP,)
@@ -735,7 +769,7 @@ def snapshot(directory, threshold, stats, stage):
         "resident_vmas": vmas,
     })
     for pid, process in processes.items():
-        del process["rollup"]
+        del process["rollup"], process["page_table_bytes"], process["stack_bytes"]
         process.update(rss_bytes=rss[pid], swap_ref_bytes=swap_refs[pid])
     return {"processes": processes, "main": main, "cache_residual": cache_residual, "kernel_units_overlap": kernel_units, "swap_units_overlap": swap_units,
             "crawl_overlap": crawl}
@@ -873,6 +907,9 @@ def encode_blocks(blocks, processes, threshold):
                 add(combined, tuple(column_value(d, v) for d, v in zip(dims, key)), *values)
             result.append(make_factor(dims, combined))
         encoded.append(dict(source=source, totals=summarize(factors[0][1])[1:], factors=result))
+    for name in paths["process"]:
+        if unowned := nodes[name].get((0, UNOWNED[0].name)):
+            trees[name]["notes"] = {str(unowned[1]): UNOWNED_NOTE}
     type_nodes = hierarchy_paths(trees["type"])
     trees["type"]["hints"] = {str(type_nodes[display_path(path)]): hints for path, hints in (
         ((KINDS[CACHE], Generated("File data")), ["file", "unit"]),
