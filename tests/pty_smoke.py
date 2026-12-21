@@ -169,7 +169,9 @@ def navigation(binary, fixture):
         terminal.tree_row("/")
         assert "[6 File]•" in screen.display[1]
         terminal.key(b"q")
-        assert screen.display[8][47] == "▏" and screen.display[8].rstrip().endswith("RAM")
+        row, line = terminal.tree_row("File data")
+        assert screen.display[8].rstrip().endswith("RAM") and line[47] == "▏", screen.display
+        terminal.key(HOME)
 
         terminal.key(b"s")
         terminal.key(b"2")
@@ -221,6 +223,21 @@ def navigation(binary, fixture):
         maximum, mean, frames = stats.groups()
         assert int(frames) >= 1 and 0 <= float(mean) <= float(maximum) < 100, stats[0]
         print(stats[0].decode())
+
+
+def back_restores_cursor(binary, fixture):
+    with run(binary, fixture) as terminal:
+        terminal.frame()
+        for back in (b"\x1b", b"\x7f", b"q"):
+            terminal.select("Kernel")
+            expected, _ = terminal.tree_row("Kernel")
+            terminal.key(b"\r")
+            assert terminal.screen.display[8].rstrip().endswith("Kernel")
+            terminal.key(back)
+            row, line = terminal.tree_row("Kernel")
+            assert row == expected and line[47] == "▏", terminal.screen.display
+            terminal.key(HOME)
+        terminal.quit()
 
 
 def indexed_colors(binary, fixture):
@@ -293,6 +310,7 @@ def resize_keeps_scrolled_rows(binary, fixture):
 if __name__ == "__main__":
     binary, fixture = sys.argv[1:]
     navigation(binary, fixture)
+    back_restores_cursor(binary, fixture)
     indexed_colors(binary, fixture)
     ansi_colors(binary, fixture)
     terminal_hangup(binary, fixture)

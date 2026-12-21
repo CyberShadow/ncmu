@@ -19,7 +19,7 @@ Use ↑/↓ or `j`/`k` to select a row. Space toggles expansion.
 → or `l` expands a row or selects its first child. ← or `h` folds a
 row or selects its parent. Enter opens the selected subtree as the new
 view root. Esc, Backspace, and `q` return to the previous root and
-select its root row. At the top, `q` quits.
+select the row that was opened. At the top, `q` quits.
 Use Tab to toggle the details panel and `?` for help.
 
 Press `1`–`7` to split the selected row by Type, Location, Unit,

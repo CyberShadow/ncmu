@@ -371,8 +371,12 @@ struct ViewState
             message = "already at the top";
             return false;
         }
-        roots.length--;
         selection = roots[$ - 1];
+        roots.length--;
+        // Splits may have changed eligibility while focused (e.g. a total
+        // toggle), so make the path to the restored node visible again.
+        reconcileSelection();
+        revealSelection = true;
         scroll = 0;
         return true;
     }
@@ -564,7 +568,7 @@ unittest // Returning to RAM selects the deepest surviving ancestor of a vanishe
     assert(view.selected.key == key);
 }
 
-unittest // Back restores the previous focused root and selects its root row.
+unittest // Back selects the node that was focused, in the previous root's view.
 {
     auto view = TestView.fixture();
     auto cached = view.select("Cached files");
@@ -574,7 +578,30 @@ unittest // Back restores the previous focused root and selects its root row.
     view.press(Navigate.enter);
     assert(view.state.root() is data && view.selected is data);
     view.press(Navigate.back);
-    assert(view.state.root() is cached && view.selected is cached);
+    assert(view.state.root() is cached && view.selected is data);
+    view.press(Navigate.back);
+    assert(view.state.root().key == "" && view.selected is cached);
+}
+
+unittest // Back reveals a focused node hidden behind a page and a collapsed parent.
+{
+    auto view = TestView.fixture();
+    view.select("File data");
+    view.press(Navigate.enter);
+    view.select("/");
+    view.press(Navigate.enter);
+    view.select("documents");
+    view.press(Navigate.enter);
+    auto more = view.rows[$ - 1];
+    assert(more.node is null);
+    view.select(more.name);
+    view.press(Navigate.enter);
+    auto document = view.selected;
+    view.press(Navigate.enter);
+    view.press(Navigate.back);
+    assert(view.selected is document);
+    view.press(Navigate.back);
+    assert(view.selected.name == "documents");
 }
 
 unittest // The breadcrumb marks the switch to File but omits successive Type and File splits.
