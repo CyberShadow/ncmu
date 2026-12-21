@@ -56,8 +56,11 @@ Run the census VM tests on the configured KVM builder.
 
 ```sh
 nix build --impure --no-link --print-out-paths \
-  -f tools/cache-census/tests.nix lts pinnedLatest latest
+  -f tools/cache-census/tests.nix {lts,pinnedLatest,latest}.{census,folios}
 ```
+
+Run the offline tests from `tools/cache-census` with
+`python3 -B -m unittest test_folios test_dentry_walk` in the same environment.
 
 Add `--xarray` to include radix-tree node and Btrfs extent-buffer slab
 attribution. `--xa-node-budget` bounds inspected nodes across all trees,
@@ -90,6 +93,31 @@ subtree of the first alias on its kernel alias list, provided the walk
 reaches that alias. Directory sizes use available object sizes from the
 start snapshot and can omit bytes when a cache size is unavailable.
 Nested directory rows overlap.
+
+Add `--folios` to attribute every cached page jointly to its inode, the cgroup
+it is charged to and its clean, dirty or writeback state. Inodes with at least
+`--folio-min-bytes` of cache are listed. Smaller ones are summed by superblock
+and Btrfs root. [The page-cache schema](cache-census/SCHEMA.md) defines the
+rows. This option needs NumPy and x86-64.
+
+The page scan runs first, then the inode lists, then the dentry trees. To
+compare the census with a snapshot, start it as soon as the snapshot ends.
+The snapshot reads `/proc/kpagecgroup` last.
+
+```sh
+out="$PWD/-/$(date +%F)-joint"
+mkdir -m 700 "$out"
+sudo sh -c 'umask 077
+  "$1" -I tools/memory-snapshot/capture.py --skip-crawl "$2/ncmu-snapshot" &&
+  "$1" -IB tools/cache-census/census.py --folios --xarray --dentries \
+    "$2/cache-census.json" >"$2/census-summary.txt"
+  chown -R "$SUDO_UID:$SUDO_GID" "$2"' sh "$ncmu_python/bin/python" "$out"
+```
+
+The VMs check these rows with files cached by separate systemd services,
+including one file shared by two services and one service that has exited.
+A suspended device-mapper target holds pages under writeback. The totals must
+agree with meminfo.
 
 The VMs check exact directory subtree counts, including cached misses,
 on ext4, Btrfs and a separately mounted Btrfs subvolume. They also check
