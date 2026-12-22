@@ -25,6 +25,11 @@ escapes in a single pass so `%25FF` means the literal text `%FF`.
   independently in both accountings. All byte counts are nonnegative
   integers. The location column determines the RAM and logical swap totals.
   The builder checks both against the snapshot budgets.
+- A factor covering all six dimensions can have a `reduced` array parallel
+  to `fair`: the bytes taken off each row because its source measured more
+  than the block has room for. A row's measured size is its size plus this
+  value. A row can be reduced to zero. `reduced` does not count towards any
+  total. See [page cache](#page-cache).
 - `processes` is keyed by decimal PID. Records contain `program`, `comm`,
   `ppid`, `uid`, `unit`, `rss_bytes` and `swap_ref_bytes`. These counts
   describe captured references.
@@ -156,14 +161,23 @@ The snapshot's pagemap join already covers mapped pages, so only the
 numbers become units through the paths the census records, which must
 match cgroups of the snapshot.
 
-The unit of acceptance is a cell: disk cache or in-memory files, one
+The census rows are fitted by cell: disk cache or in-memory files, one
 unit and one cache state. Its budget is the snapshot's count of unmapped
-pages there. A cell whose census rows fit is accepted, and the rest of its
-budget becomes a remainder. A cell with more census bytes than pages is
-rejected whole, because the two scans saw different pages there. Its bytes
-keep their unit and state but have no file.
+pages there. A cell with fewer census bytes keeps its rows as measured, and
+the rest of its budget becomes a remainder.
 
-Accepted rows and remainders are joint facts, so the unmapped disk cache
+The census is read after the page scan, and the cache can grow in between.
+A cell with more census bytes than its budget has the excess taken off its
+largest row, so that it sums to the budget exactly. If the excess is larger
+than that row, the row is reduced to zero and the rest comes off the next
+largest. Equal rows are taken in file name, then type order. No other row
+changes. Which row grew is not known, so the reduction is an estimate: the
+factor's `reduced` column keeps it, and `diagnostics.census_reductions`
+lists each such cell's budget, census sum and excess. A cgroup or cache
+state the snapshot never counted has a budget of zero, so all its rows are
+reduced to zero and its unit or state node holds no bytes.
+
+Census rows and remainders are joint facts, so the unmapped disk cache
 block has a single factor after the merge. Unmapped in-memory files in the
 `Measured` block are replaced in the same way. Remainders have the File
 value `<not identified>`, and those of the disk cache also have the Type
@@ -223,6 +237,7 @@ floating-point numbers and booleans are invalid for these fields.
 | Factor | `dimensions` | Nonempty array of dimension ID strings |
 | | `columns` | Array of integer arrays |
 | | `fair`, `represented` | Arrays of nonnegative integer byte counts |
+| | `reduced` | Optional array of nonnegative integer byte counts |
 | Process | `program`, `comm`, `unit` | Strings |
 | | `ppid` | Nonnegative integer, with zero used when unknown |
 | | `uid` | Nonnegative integer or null when unavailable |
@@ -382,7 +397,7 @@ rejection emits no census rows. Its unused allocation remains in the
 snapshot-level `<not identified>` remainder. Accepted measurements retain
 their bytes.
 
-Each rejection, of a slab part or a page-cache cell, is listed in
+Each rejected slab part is listed in
 `diagnostics.census_rejections` and warned on stderr with the part,
 budget, census sum, excess, units and reason
 `census inconsistent with snapshot`. Shared-budget rejections also record

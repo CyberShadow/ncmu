@@ -54,15 +54,16 @@ The merge needs the census page-cache rows, so run the collector with
 Without it, the merge still uses inode census totals and leaves dentry
 attribution unchanged.
 
-Page-cache rows are accepted per unit and cache state, and rejected where
-the census counted more pages than the snapshot. Take the census right
-after the snapshot, on a system as quiet as possible: cache that grows in
-between costs the whole cell its file attribution.
+Page-cache rows are fitted per unit and cache state. Where the census
+counted more pages than the snapshot, the excess comes off the largest row
+there and the model records how much. Take the census right after the
+snapshot, on a system as quiet as possible: the reductions are estimates,
+and they grow with the cache that changed in between.
 
 The census merge uses measured bytes. Directory rankings can prove
 bytes whose exact placement is unknown. They appear in an
 `<unresolved directory>` row, and the budget beyond measured coverage
-appears as `<not identified>`. An over-budget superblock part is
+appears as `<not identified>`. An over-budget slab superblock part is
 skipped as a whole. If the surviving parts exceed a shared snapshot
 budget, all parts drawing on that budget are skipped. The merge
 continues with independent parts, warns on stderr and records

@@ -9,9 +9,9 @@ import sys
 # Make the shared schema module available when this script runs with python -I.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "memory-model"))
 from model_schema import (
-    MODEL_FACTORS, SHMEM_TYPE, Captured, Decorated, Generated, captured, check_model, dump_model,
-    factor_rows, hierarchy, hierarchy_index, hierarchy_node, hierarchy_paths, intern_path, load_model,
-    make_factor, normalize_source_json, parse_census_date, parse_timestamp,
+    MODEL_FACTORS, SHMEM_TYPE, Captured, Decorated, Generated, captured, check_model, display_path,
+    dump_model, factor_rows, hierarchy, hierarchy_index, hierarchy_node, hierarchy_paths, intern_path,
+    load_model, make_factor, normalize_source_json, parse_census_date, parse_timestamp,
 )
 
 SLAB = ("Kernel", "Object caches (slab)")
@@ -23,14 +23,14 @@ BUFFERS = ("Cached files", "Block device buffers")
 UNKNOWN_CACHE = ("Cached files", REMAINDER)
 SHMEM = (SHMEM_TYPE,)
 TYPE_HINTS = {METADATA: ["file"], UNKNOWN_CACHE: ["unit"]}
-REMAINDER_NOTE = ("Page cache that the census did not attribute to a file. It saw fewer pages in this "
-                  "unit and cache state than the snapshot, or more, and then none of them are used.")
+REMAINDER_NOTE = "ncmu could not tell which files or folders this memory belongs to."
 PATH_DEPTH = 4096  # Matches the visit limit in cache-census/census.py.
 
 
 UNIDENTIFIED = Generated(REMAINDER, "remainder")
 UNRESOLVED_DIRECTORY = Generated("<unresolved directory>", "remainder")
 UNRESOLVED_PATH = Generated("<unresolved path>", "remainder")
+NO_CGROUP = Generated("<cgroup ID missing>", "remainder")  # As build-model.py names it.
 
 
 class BudgetExceeded(ValueError):
@@ -167,6 +167,14 @@ def lower_bound(exact, nonexact):
     return bound
 
 
+def human_size(size):
+    for unit in ("B", "KiB", "MiB"):
+        if size < 1024:
+            return f"{size:.3g} {unit}"
+        size /= 1024
+    return f"{size:,.1f} GiB"
+
+
 def superblock_labels(superblocks):
     """Name each superblock by device, shortest mount point and filesystem type."""
     labels = {}
@@ -185,7 +193,7 @@ def superblock_labels(superblocks):
 
 
 def superblock_note(sb):
-    note = f"Superblock {sb['superblock']}, device {sb['device']}."
+    note = f"Device {sb['device']}."
     points = sorted({mount["point"] for mount in sb["mounts"]}, key=lambda p: (len(p), p))
     if points:
         note += " Mounted at " + ", ".join(points[:3])
@@ -463,7 +471,7 @@ def census_rows(census, notes):
 
 
 def census_notes():
-    return dict(rejections=[], unknown_object_sizes=set(), noncanonical_mounts=set(),
+    return dict(rejections=[], reductions=[], unknown_object_sizes=set(), noncanonical_mounts=set(),
                 stale_mount_paths=Counter(), duplicate_directory_paths=Counter(),
                 exact_inode_paths=Counter(), exact_inode_bytes=Counter(),
                 unplaced_inode_rows=Counter(), unplaced_inode_bytes=Counter(),
@@ -487,28 +495,44 @@ def builder_blocks(model):
 
 
 def fit_cells(facts, budgets, names, notes):
-    """Accept the census rows of each (class, unit, state) cell that fit the snapshot's count.
+    """Fit the census rows of each (class, unit, state) cell into the snapshot's count.
 
-    Return the accepted rows and what each cell has left.
+    A cell over its count loses the excess from its largest row, then from the
+    next largest once that one is empty. Return the rows, each with the bytes
+    kept and taken off, and what each cell has left.
     """
     cells = defaultdict(list)
     for shared, type_path, file, cgroup, path, state, size in facts:
         unit = ("<root>",) if path == "/" else None if path is None else tuple(path[1:].split("/"))
         cells[shared, unit, state, path if path is not None else f"cgroup {cgroup}"].append((type_path, file, size))
-    accepted = []
+    fitted = []
     left = Counter(budgets)
     for (shared, unit, state, label), rows in sorted(cells.items(), key=lambda item: (item[0][0], item[0][3],
                                                                                      item[0][2])):
         key = shared, unit, state
         measured = sum(size for _, _, size in rows)
-        if measured > left[key]:
-            reject(notes, f"{names[shared]}, unit {label}, {state}",
-                   dict(check="unmapped pages of the unit and state", budget=left[key], census_sum=measured,
-                        excess=measured - left[key], units="bytes"))
-            continue
-        left[key] -= measured
-        accepted.extend((type_path, file, unit, state, size) for type_path, file, size in rows)
-    return accepted, +left
+        excess = max(0, measured - left[key])
+        if excess:
+            notes["reductions"].append(dict(part=f"{names[shared]}, unit {label}, {state}", budget=left[key],
+                                            census_sum=measured, excess=excess))
+        left[key] -= measured - excess
+        for type_path, file, size in sorted(rows, key=lambda row: (-row[2], display_path(row[1]), row[0])):
+            reduced = min(size, excess)
+            excess -= reduced
+            fitted.append((type_path, file, unit, state, size - reduced, reduced))
+    return fitted, +left
+
+
+def path_nodes(tree, part):
+    """Return a function giving the tree's node at a path of names, adding what is missing."""
+    nodes, index = hierarchy_paths(tree), hierarchy_index(tree)
+
+    def node(path):
+        if path not in nodes:
+            nodes[path] = intern_path(tree, index, (part(path[-1]),), parent=node(path[:-1]))
+        return nodes[path]
+
+    return node
 
 
 def merge(model, census, census_date=None):
@@ -576,8 +600,10 @@ def merge(model, census, census_date=None):
     unit_paths = {node: path for path, node in hierarchy_paths(dimensions["unit"]["hierarchies"][0]).items()}
     state_paths = {node: path[-1] for path, node in hierarchy_paths(dimensions["state"]["hierarchies"][0]).items()
                    if path}
-    unit_nodes = {path: node for node, path in unit_paths.items()}
-    state_nodes = {name: node for node, name in state_paths.items()}
+    # A cgroup or state the snapshot never counted has no node yet.
+    unit_node = path_nodes(dimensions["unit"]["hierarchies"][0],
+                           lambda name: NO_CGROUP if name == NO_CGROUP.name else Captured(name))
+    state_node = path_nodes(dimensions["state"]["hierarchies"][0], Generated)
     process_tree = dimensions["process"]["hierarchies"][0]
     nobody = {value for value, node in enumerate(process_tree["leaf"]) if process_tree["name"][node] == "<none>"}
     ram = hierarchy_paths(dimensions["location"]["hierarchies"][0])["RAM",]
@@ -614,20 +640,27 @@ def merge(model, census, census_date=None):
         else:
             add(measured, key, fair, represented)
 
-    accepted, left = fit_cells(facts, budgets, {DISK: "disk cache", SHMEM: "in-memory files"}, notes)
+    fitted, left = fit_cells(facts, budgets, {DISK: "disk cache", SHMEM: "in-memory files"}, notes)
     nobody_value = min(nobody)
-    for type_path, file, unit, state, size in accepted:
+    lowered = Counter()  # The bytes taken off each row.
+    for type_path, file, unit, state, size, reduced in fitted:
         table = measured if type_path == SHMEM else rows
-        add(table, (type_node(type_path), ram, unit_nodes[unit], nobody_value, file_node(file),
-                    state_nodes[state]), size, size)
+        key = (type_node(type_path), ram, unit_node(unit or (NO_CGROUP.name,)), nobody_value, file_node(file),
+               state_node((state,)))
+        add(table, key, size, size)
+        if reduced:
+            lowered[key] += reduced
     for (shared, unit, state), size in left.items():
         table = measured if shared == SHMEM else rows
         type_path = SHMEM if shared == SHMEM else UNKNOWN_CACHE
-        add(table, (type_node(type_path), ram, unit_nodes[unit], cells[shared, unit, state], unidentified,
-                    state_nodes[state]), size, size)
+        add(table, (type_node(type_path), ram, unit_node(unit), cells[shared, unit, state], unidentified,
+                    state_node((state,))), size, size)
     dimension_ids = MODEL_FACTORS["Measured"][0]
-    cache["factors"] = [make_factor(dimension_ids, rows)]
-    blocks["Measured"]["factors"] = [make_factor(dimension_ids, measured)]
+    for block, table in ((cache, rows), (blocks["Measured"], measured)):
+        factor = make_factor(dimension_ids, table)
+        if any(key in lowered for key in table):
+            factor["reduced"] = [lowered[key] for key in table]
+        block["factors"] = [factor]
 
     slab_block = blocks["Slab"]
     unresolved_directory_bytes = 0
@@ -663,25 +696,28 @@ def merge(model, census, census_date=None):
     dentry = hierarchy_paths(type_tree).get((*SLAB, "dentry"))
     if dentry is not None:
         type_tree.setdefault("hints", {})[str(dentry)] = ["file"]
-    description = (f"cache census {date.isoformat()} (measured bytes); unmapped page cache from its page scan at "
-                   f"{parse_timestamp(census['folios']['started_at']):%H:%M}")
+    description = f"Cached files listed {date.isoformat()} at {parse_timestamp(census['folios']['started_at']):%H:%M}"
     if notes["unknown_object_sizes"]:
-        description += "; unavailable census object sizes: " + ", ".join(sorted(notes["unknown_object_sizes"]))
-    if notes["unresolved_inode_paths"] or notes["unresolved_directory_paths"]:
-        description += (f"; unresolved mount paths: {sum(notes['unresolved_inode_paths'].values())} inodes "
-                        f"({sum(notes['unresolved_inode_bytes'].values())} bytes), "
-                        f"{sum(notes['unresolved_directory_paths'].values())} directory rankings "
-                        f"({unresolved_directory_bytes} bytes in unresolved directory rows)")
+        description += "; unknown kernel object sizes: " + ", ".join(sorted(notes["unknown_object_sizes"]))
+    unknown = []
+    if count := sum(notes["unresolved_inode_paths"].values()):
+        unknown.append(f"files: {count} ({human_size(sum(notes['unresolved_inode_bytes'].values()))})")
+    if count := sum(notes["unresolved_directory_paths"].values()):
+        unknown.append(f"folders: {count} ({human_size(unresolved_directory_bytes)})")
+    if unknown:
+        description += "; location unknown for " + ", ".join(unknown)
     if notes["noncanonical_mounts"]:
-        description += "; non-canonical mounts: " + ", ".join(sorted(notes["noncanonical_mounts"]))
-    for key, label in (("stale_mount_paths", "live mount-root paths"),
-                       ("duplicate_directory_paths", "duplicate live directory rankings")):
+        description += "; unusual mounts: " + ", ".join(sorted(notes["noncanonical_mounts"]))
+    for key, label in (("stale_mount_paths", "paths that changed while being read"),
+                       ("duplicate_directory_paths", "folders listed twice")):
         if notes[key]:
-            description += f"; unplaced {label}: " + ", ".join(
+            description += f"; {label}: " + ", ".join(
                 f"{fs} ({count})" for fs, count in sorted(notes[key].items()))
     if notes["rejections"]:
         model.setdefault("diagnostics", {})["census_rejections"] = notes["rejections"]
-        description += f"; {len(notes['rejections'])} census parts rejected"
+        description += f"; kernel cache file lists ignored as inconsistent: {len(notes['rejections'])}"
+    if notes["reductions"]:
+        model.setdefault("diagnostics", {})["census_reductions"] = notes["reductions"]
     model["provenance"].append(description)
     check_model(model)
     for rejection in notes["rejections"]:
@@ -690,6 +726,9 @@ def merge(model, census, census_date=None):
               f"{rejection['check']}{accounting}: budget {rejection['budget']}, "
               f"census sum {rejection['census_sum']}, excess {rejection['excess']} "
               f"{rejection['units']}", file=sys.stderr)
+    for reduction in notes["reductions"]:
+        print(f"note: {reduction['part']}: budget {reduction['budget']}, census sum {reduction['census_sum']}, "
+              f"excess {reduction['excess']} bytes taken off the largest rows", file=sys.stderr)
     return model
 
 

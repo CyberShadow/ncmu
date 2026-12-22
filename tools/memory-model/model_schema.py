@@ -334,7 +334,8 @@ def check_model(model):
         seen = set()
         for f, factor in enumerate(block["factors"]):
             prefix = f"{path}.factors[{f}]"
-            check_fields(factor, prefix, dict(dimensions=list, columns=list, fair=list, represented=list))
+            check_fields(factor, prefix, dict(dimensions=list, columns=list, fair=list, represented=list),
+                         dict(reduced=list))
             dimensions, columns = factor["dimensions"], factor["columns"]
             rows = len(factor["fair"])
             require(bool(dimensions) and len(dimensions) == len(columns),
@@ -362,6 +363,12 @@ def check_model(model):
                 for i, amount in enumerate(amounts):
                     check_bytes(amount, f"{prefix}.{account}[{i}]")
                 require(sum(amounts) == total, f"{prefix}.{account}", "sum differs from block total")
+            if "reduced" in factor:
+                # A lowered row has to be locatable in every hierarchy.
+                require(len(dimensions) == len(sizes), prefix + ".reduced", "expected a factor of all dimensions")
+                require(len(factor["reduced"]) == rows, prefix + ".reduced", "wrong row count")
+                for i, amount in enumerate(factor["reduced"]):
+                    check_bytes(amount, f"{prefix}.reduced[{i}]")
         require(seen == sizes.keys(), path + ".factors", f"missing dimensions {sorted(sizes.keys() - seen)}")
 
 
