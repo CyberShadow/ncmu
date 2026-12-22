@@ -2,11 +2,20 @@ module ncmu.model.engine;
 
 import ncmu.model.model;
 import ncmu.model.palette : Palette, Slot, slotCount, makePalette;
-import std.algorithm : sort;
+import std.algorithm : filter, sort;
+import std.array : array;
 import std.conv : to;
 import std.string : indexOf;
 
-enum StepKind : char { value = 'v', direct = 'd', unknown = 'u' }
+/// `changed` is the sizeless row that reports the lowered rows below its parent.
+enum StepKind : char { value = 'v', direct = 'd', unknown = 'u', changed = 'c' }
+
+/// A measured row that was lowered to fit its block, and by how much.
+struct Reduction
+{
+    uint[dimensionCount] values;
+    long bytes;
+}
 
 struct Step
 {
@@ -38,6 +47,8 @@ struct Part
 struct ChildList
 {
     Node[][2] order;
+    /// Listed after the children. It holds no bytes and is none of them.
+    Node mark;
     package Node[string] byStep;
 }
 
@@ -55,6 +66,8 @@ final class Node
     long[slotCount][2] comp;
     long[Place.max + 1][2] places;
     size_t[2] siblingIndex;
+    /// The lowered rows among this node's.
+    const(Reduction)[] reductions;
 
     package ChildList[hierarchyCount] lists;
     package bool[hierarchyCount] grouped;
@@ -97,6 +110,7 @@ final class Engine
 
         rootNode = initial;
         rootNode.name = "RAM + swap";
+        rootNode.reductions = reductionsOf(model);
         Node[] ranked;
         if (palette != HierarchyId.type)
             ranked = group(rootNode, palette);
@@ -110,6 +124,57 @@ final class Engine
 
     Node root() { return rootNode; }
 
+    private static Reduction[] reductionsOf(const Model model)
+    {
+        Reduction[] result;
+        foreach (ref block; model.blocks)
+            foreach (ref factor; block.factors)
+                foreach (row, bytes; factor.reduced)
+                    if (bytes)
+                    {
+                        Reduction reduction;
+                        reduction.bytes = bytes;
+                        foreach (dimension; factor.dimensions)
+                            reduction.values[dimension] = factor.columns[dimension][row];
+                        result ~= reduction;
+                    }
+        return result;
+    }
+
+    /// Whether the node's size comes from the list of cached files, so that
+    /// lowering its rows lowered it. Other splits come from the page totals.
+    bool sizedByFileList(const Node node) const
+    {
+        auto file = node.constraints[HierarchyId.file];
+        auto type = node.constraints[HierarchyId.type];
+        return file.node != 0 || file.kind != StepKind.value ||
+            model.hierarchies[HierarchyId.type].depths[type.node] > 1;
+    }
+
+    /// A lowered row's file or group of files, and the filesystem holding it.
+    string entryName(Reduction reduction) const
+    {
+        auto file = &model.hierarchies[HierarchyId.file];
+        auto node = file.valueNode(reduction.values[DimensionId.file]);
+        auto filesystem = file.ancestor(node, 1);
+        return node == filesystem ? file.names[node]
+            : file.names[node] ~ " on " ~ file.names[filesystem];
+    }
+
+    private bool within(HierarchyId hierarchy, Constraint constraint, uint value) const
+    {
+        auto h = &model.hierarchies[hierarchy];
+        auto mapped = h.valueNode(value);
+        final switch (constraint.kind)
+        {
+            case StepKind.direct: return mapped == constraint.node;
+            case StepKind.value:
+                return h.ancestor(mapped, h.depths[constraint.node]) == constraint.node;
+            case StepKind.unknown: return false;
+            case StepKind.changed: assert(0);
+        }
+    }
+
     /// Whether splitting the node by the hierarchy would tell nothing more.
     bool exhausted(Node node, HierarchyId hierarchy)
     {
@@ -122,6 +187,8 @@ final class Engine
     // The constraints alone leave nothing to split.
     private bool pinned(const Node node, HierarchyId hierarchy) const
     {
+        if (node.step.kind == StepKind.changed)
+            return true;
         auto constraint = node.constraints[hierarchy];
         auto h = &model.hierarchies[hierarchy];
         return constraint.kind != StepKind.value || h.terminal[constraint.node] ||
@@ -188,14 +255,8 @@ final class Engine
         bool matches(uint value)
         {
             foreach (hierarchy; hierarchies)
-            {
-                auto c = node.constraints[hierarchy];
-                auto h = &model.hierarchies[hierarchy];
-                auto mapped = h.valueNode(value);
-                if (c.kind == StepKind.direct ? mapped != c.node
-                    : h.ancestor(mapped, h.depths[c.node]) != c.node)
+                if (!within(hierarchy, node.constraints[hierarchy], value))
                     return false;
-            }
             return true;
         }
 
@@ -248,7 +309,37 @@ final class Engine
                 child.siblingIndex[account] = i;
             result.order[account] = ordered;
         }
+        if (grouped.length && node.reductions.length && listsFiles(node, hierarchy))
+        {
+            result.mark = changedMark(node, hierarchy);
+            result.byStep[result.mark.key[node.key.length + 1 .. $]] = result.mark;
+        }
         return node.lists[hierarchy] = result;
+    }
+
+    // By File, or by the kinds of cached memory that the file list tells apart.
+    private bool listsFiles(const Node node, HierarchyId hierarchy) const
+    {
+        return hierarchy == HierarchyId.file || hierarchy == HierarchyId.type &&
+            model.hierarchies[hierarchy].depths[node.constraints[hierarchy].node] > 0;
+    }
+
+    private Node changedMark(Node parent, HierarchyId hierarchy)
+    {
+        auto mark = new Node;
+        auto id = parent.constraints[hierarchy].node;
+        mark.parent = parent;
+        mark.step = Step(hierarchy, id, StepKind.changed);
+        mark.key = childKey(parent, mark.step);
+        mark.name = "<changed while measuring>";
+        mark.constraints = parent.constraints;
+        mark.reductions = parent.reductions;
+        return mark;
+    }
+
+    private string childKey(const Node parent, Step step) const
+    {
+        return parent.key ~ '\x1f' ~ hierarchyChar(step.hierarchy) ~ step.node.to!string ~ cast(char) step.kind;
     }
 
     Node resolve(string key)
@@ -306,7 +397,7 @@ final class Engine
                 auto id = kind == StepKind.value ? group : parent;
                 child.parent = node;
                 child.step = Step(hierarchy, id, kind);
-                child.key = node.key ~ '\x1f' ~ hierarchyChar(hierarchy) ~ id.to!string ~ cast(char) kind;
+                child.key = childKey(node, child.step);
                 child.name = kind == StepKind.direct ? h.directLabel
                     : kind == StepKind.unknown ? "<not attributed>"
                     : hierarchy == HierarchyId.location ? locationLabel(h.names[id]) : h.names[id];
@@ -314,6 +405,8 @@ final class Engine
                 child.prunedCount = kind == StepKind.unknown ? 0 : h.prunedCounts[id];
                 child.constraints = node.constraints;
                 child.constraints[hierarchy] = Constraint(id, kind);
+                child.reductions = node.reductions.filter!(reduction =>
+                    within(hierarchy, child.constraints[hierarchy], reduction.values[h.dimension])).array;
                 child.parts.length = model.blocks.length;
                 groups[group] = child;
             }

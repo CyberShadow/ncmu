@@ -92,6 +92,8 @@ struct Factor
     uint[][dimensionCount] columns;
     long[] fair;
     long[] represented;
+    /// Bytes taken off each row's measured size to fit the block, or empty.
+    long[] reduced;
 
     Bytes bytes(size_t row) const { return [fair[row], represented[row]]; }
 }

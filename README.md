@@ -58,6 +58,13 @@ the source measured the requested dimension separately from an earlier
 split and cannot assign the bytes to a single group. The row preserves those
 bytes in the total.
 
+The list of cached files is read a little after the page totals, and memory
+keeps changing in between. Where the files listed add up to more than the
+total, the excess is taken off the largest entry. A `<changed while
+measuring>` row then appears in splits by File and by kind of cached memory.
+Its size is zero: the details panel says how much was taken off and from
+which entries, and each of those entries shows its measured size.
+
 Each view starts with an automatic expansion that fits the window.
 Splitting a row or opening it for the first time expands its subtree the
 same way, largest rows first, into the space the other rows leave, with a

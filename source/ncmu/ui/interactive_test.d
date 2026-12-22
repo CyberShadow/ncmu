@@ -3,9 +3,11 @@ module ncmu.ui.interactive_test;
 version (unittest)
 {
     import std.algorithm : canFind, countUntil, endsWith;
+    import std.format : format;
     import std.file : readText;
     import std.string : join, split, strip;
 
+    import ncmu.model.engine_test : loweredFixture;
     import ncmu.model.json : parseModel;
     import ncmu.model.model : HierarchyId, Model;
     import ncmu.model.palette : ACTIVE;
@@ -451,4 +453,92 @@ unittest // An unresolved row still hatches when its span rounds to a sliver.
     auto x = view.geometry.listX;
     auto buffer = view.frame().buffer;
     assert(buffer.textAt(y, x, x + view.geometry.barWidth).canFind("░"));
+}
+
+version (unittest) private enum changed = "<changed while measuring>";
+
+unittest // The sizeless row closes its parent's list, after +N more, at any height.
+{
+    import ncmu.view.layout : autoExpand, flatten;
+
+    auto view = Navigation(100, 30, loweredFixture());
+    view.selectRow("File data");
+    view.press(Navigate.enter);
+    view.selectRow("/");
+    view.press(Navigate.enter);
+    auto root = view.state.root();
+    auto context = view.state.context();
+    bool sawBoth;
+    foreach (height; 3U .. 60)
+    {
+        auto expansion = autoExpand(root, height, view.geometry.nameWidth, context);
+        auto rows = flatten(root, expansion, context).rows;
+        assert(expansion.rowsUsed == rows.length);
+        foreach (i, row; rows)
+            if (row.marker == Marker.expanded && context.mark(row.node) !is null)
+            {
+                auto below = rows[i + 1 .. $];
+                auto end = below.countUntil!(other => other.depth <= row.depth);
+                auto children = below[0 .. end < 0 ? below.length : end];
+                assert(children[$ - 1].name == changed && children[$ - 1].lastSibling);
+                assert(children[$ - 1].bytes == 0);
+                sawBoth |= children.length > 1 && children[$ - 2].node is null;
+            }
+    }
+    assert(sawBoth);
+}
+
+unittest // The sizeless row keeps the selection, and cannot be opened.
+{
+    auto view = Navigation(100, 30, loweredFixture());
+    view.selectRow(changed);
+    auto root = view.state.root();
+    view.press(Navigate.enter);
+    assert(view.state.root() is root && view.state.message == "no children");
+    view.state.toggleAccounting();
+    view.arrange();
+    assert(view.rows[view.state.selected].name == changed);
+}
+
+unittest // The panel of the sizeless row adds up what was taken off the entries it names.
+{
+    auto view = Navigation(100, 30, loweredFixture());
+    view.selectRow(changed);
+    auto panel = view.panelText();
+    assert(panel.canFind("0 B Memory kept changing while ncmu was measuring it."), panel);
+    assert(panel.canFind("by then it had grown by 35 B."), panel);
+    assert(panel.canFind("taken off the largest entries: 20 B from document-001 on / " ~
+        "10 B from document-000 on / 5 B from <1 smaller files> on /"), panel);
+
+    auto single = Navigation(100, 30, loweredFixture(["document-000": 10]));
+    single.selectRow(changed);
+    panel = single.panelText();
+    assert(panel.canFind("To keep the total correct, that amount was taken off the largest entry, " ~
+        "document-000 on /."), panel);
+
+    long[string] many;
+    foreach (i; 0 .. 300)
+        many[format!"document-%03d"(i)] = 1;
+    auto crowded = Navigation(100, 30, loweredFixture(many));
+    crowded.selectRow(changed);
+    panel = crowded.panelText();
+    assert(panel.canFind("grown by 300 B."), panel);
+    auto named = panel.split(" from ").length - 1;
+    assert(named > 0 && panel.endsWith(format!"and %s more, %s B in all"(300 - named, 300 - named)), panel);
+}
+
+unittest // A lowered row says so; a total that comes from the page totals does not.
+{
+    auto view = Navigation(100, 30, loweredFixture());
+    view.selectRow("Cached files");
+    assert(!view.panelText().canFind("Size lowered"));
+    view.selectRow("File data");
+    assert(view.panelText().canFind("Size lowered by 35 B from the"), view.panelText());
+    view.press(Navigate.enter);
+    view.selectRow("/");
+    view.press(Navigate.enter);
+    view.selectRow("documents");
+    view.press(Navigate.enter);
+    view.selectRow("document-001");
+    assert(view.panelText().canFind("Size lowered by 20 B from the 60 B measured."), view.panelText());
 }

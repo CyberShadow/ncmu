@@ -103,6 +103,18 @@ compressed and on-device backing. The browser splits the root by Location
 first. Where that split ends, RAM continues by Type and Swap placements
 continue by Unit, the dimension measured jointly with the placement.
 
+## Lowered rows
+
+For each node the browser gathers the rows with a nonzero `reduced` that
+fall under the node's constraints. A split by File, and a split by Type
+below a top-level type, lists a `<changed while measuring>` row after the
+node's children if it has any. The row holds no bytes, is not one of the
+children and has no splits of its own. It is shown whenever its parent is
+open and is never counted in `+N more`. Its panel sums the reductions by
+File node. A row constrained by File, or by a Type below the top level,
+states in its panel how much its size was lowered, and its measured size.
+Other rows take their sizes from the page scan, which no reduction changes.
+
 ## RAM budgets
 
 The physical page scan (`kpageflags`, `kpagecount` and `kpagecgroup`) is

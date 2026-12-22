@@ -1,6 +1,6 @@
 module ncmu.ui.render;
 
-import std.algorithm : clamp, max, min, any, count;
+import std.algorithm : clamp, max, min, any, count, sort;
 import std.format : format;
 import std.exception : enforce;
 import std.string : join, startsWith;
@@ -350,6 +350,45 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
 
     line(row.name, panelTitle);
     auto node = row.node;
+    if (node !is null && node.step.kind == StepKind.changed)
+    {
+        line(humanSize(row.bytes));
+        long[string] entries;
+        long total;
+        foreach (reduction; node.reductions)
+        {
+            entries[state.engine.entryName(reduction)] += reduction.bytes;
+            total += reduction.bytes;
+        }
+        auto names = entries.keys;
+        names.sort!((a, b) => entries[a] != entries[b] ? entries[a] > entries[b] : a < b);
+        auto story = "Memory kept changing while ncmu was measuring it. The list of cached files " ~
+            "was read a little after the page totals, and by then it had grown by " ~
+            humanSize(total) ~ ". ";
+        if (names.length == 1)
+        {
+            paragraph(story ~ "To keep the total correct, that amount was taken off the largest " ~
+                "entry, " ~ names[0] ~ ".");
+            return;
+        }
+        paragraph(story ~ "To keep the totals correct, that amount was taken off the largest entries:");
+        foreach (i, name; names)
+        {
+            auto text = humanSize(entries[name]) ~ " from " ~ name;
+            // Keep two lines for the sum of what does not fit.
+            auto reserve = i + 1 == names.length ? 0 : 2;
+            if (y + wrapText(displayText(text), content).length + reserve > bottom)
+            {
+                long rest;
+                foreach (other; names[i .. $])
+                    rest += entries[other];
+                paragraph(format!"and %s more, %s in all"(names.length - i, humanSize(rest)));
+                break;
+            }
+            paragraph(text);
+        }
+        return;
+    }
     auto parent = node is null ? row.parent : node.parent;
     if (parent is null)
         parent = root;
@@ -360,6 +399,15 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
     line(shares ~ (displayWidth(shares ~ " parent") <= content ? " parent" : " par."));
     if (node !is null)
     {
+        if (node.reductions.length && state.engine.sizedByFileList(node))
+        {
+            long lowered;
+            foreach (reduction; node.reductions)
+                lowered += reduction.bytes;
+            paragraph("Size lowered by " ~ humanSize(lowered) ~ " from the " ~
+                humanSize(row.bytes + lowered) ~ " measured. An estimate: memory grew while ncmu " ~
+                "was measuring, and it cannot tell which entry really grew.");
+        }
         auto places = node.places[state.accounting];
         metric("In RAM:", places[Place.ram]);
         metric("Swapped:", places[Place.swap]);
@@ -402,6 +450,7 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
                 auto member = hierarchy.leaf[value];
                 final switch (constraint.kind)
                 {
+                    case StepKind.changed: assert(0);
                     case StepKind.unknown: return false;
                     case StepKind.direct: return member == constraint.node;
                     case StepKind.value:
@@ -543,6 +592,8 @@ private string[] helpLines(int width, ref const ViewState state, const Model mod
         "Fair share divides shared memory among its users.",
         "Represented assigns each page wholly to one selected mapping process.",
         "<not attributed> means the source measured the dimensions separately.",
+        "<changed while measuring> reports memory that grew while ncmu was measuring it. " ~
+            "Its size is zero: the growth was taken off the largest entries it names.",
     ];
     string[] lines;
     foreach (paragraph; paragraphs)

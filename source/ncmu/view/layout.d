@@ -21,6 +21,13 @@ struct LayoutContext
         auto hierarchy = split(node);
         return hierarchy < 0 ? null : engine.children(node, cast(HierarchyId) hierarchy).order[accounting];
     }
+
+    /// The sizeless row listed after the node's children, if it has one.
+    Node mark(Node node)
+    {
+        auto hierarchy = split(node);
+        return hierarchy < 0 ? null : engine.children(node, cast(HierarchyId) hierarchy).mark;
+    }
 }
 
 struct Expansion
@@ -180,6 +187,7 @@ private struct Parent
 {
     Node[] children;
     int depth;
+    bool marked;
     size_t[] shown;
     // Forced candidates enter as false and become true on acceptance.
     bool[size_t] selected;
@@ -251,7 +259,7 @@ private struct AutoExpansion
 
     void display(Node node, int depth)
     {
-        import std.algorithm : max;
+        import std.algorithm : max, min;
 
         version (unittest)
             ++result.nodeVisits;
@@ -262,7 +270,8 @@ private struct AutoExpansion
         if (children.length == 0)
             return;
 
-        auto parent = new Parent(children, depth);
+        auto mark = context.mark(node);
+        auto parent = new Parent(children, depth, mark !is null);
         parents[node] = parent;
 
         size_t forcedCount;
@@ -274,7 +283,8 @@ private struct AutoExpansion
         }
         if (node is root)
         {
-            forcedCount = floorOf(height);
+            // The mark takes a row of the view.
+            forcedCount = floorOf(height - min(height, parent.marked));
             autoExpand = true;
         }
         else
@@ -292,6 +302,9 @@ private struct AutoExpansion
             auto index = context.siblingIndex(*pin);
             if (index >= forcedCount && index < children.length && children[index] is *pin)
                 push(parent, index, true);
+            // The mark shows whenever its parent is open, so open the parent.
+            else if (*pin is mark && forcedCount == 0)
+                push(parent, 0, true);
         }
         if (autoExpand)
             pushNext(parent, forcedCount);
@@ -316,6 +329,7 @@ private struct AutoExpansion
             auto count = parent.children.length;
             // The final child replaces the already-charged remainder row.
             size_t cost = shown == 0 && count > 1 ? 2 : shown + 1 == count && shown > 0 ? 0 : 1;
+            cost += shown == 0 && parent.marked;
             if (!candidate.forced && cost > 0 && rowsUsed + cost > height)
                 continue;
 
@@ -362,6 +376,7 @@ private struct Flattener
         auto hidden = children.length - shown.length;
         assert(hidden != 1);
         long offset = start;
+        auto mark = context.mark(parent);
         foreach (position, index; shown)
         {
             version (unittest)
@@ -377,7 +392,7 @@ private struct Flattener
             row.parent = parent;
             row.depth = depth + 1;
             row.guides = guides;
-            row.lastSibling = position + 1 == shown.length && hidden == 0;
+            row.lastSibling = position + 1 == shown.length && hidden == 0 && mark is null;
             row.marker = expanded ? Marker.expanded : hasChildren ? Marker.collapsed : Marker.leaf;
             row.parentStart = start;
             row.parentEnd = end;
@@ -400,7 +415,7 @@ private struct Flattener
             row.parent = parent;
             row.depth = depth + 1;
             row.guides = guides;
-            row.lastSibling = true;
+            row.lastSibling = mark is null;
             row.parentStart = start;
             row.parentEnd = end;
             row.start = offset;
@@ -422,6 +437,21 @@ private struct Flattener
             row.hiddenCount = hidden;
             row.shownChildren = shown;
             register(row.key);
+            result.rows ~= row;
+        }
+        if (mark !is null)
+        {
+            Row row;
+            row.node = mark;
+            row.parent = parent;
+            row.depth = depth + 1;
+            row.guides = guides;
+            row.lastSibling = true;
+            row.marker = Marker.leaf;
+            row.start = row.end = row.parentEnd = end;
+            row.parentStart = start;
+            row.comp = context.comp(mark);
+            register(mark.key);
             result.rows ~= row;
         }
     }

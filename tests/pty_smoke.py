@@ -2,6 +2,8 @@
 
 import errno
 import fcntl
+import gzip
+import json
 import os
 import pty
 import re
@@ -10,6 +12,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 from contextlib import contextmanager
@@ -355,6 +358,26 @@ def resize_keeps_scrolled_rows(binary, fixture):
         terminal.quit()
 
 
+def lowered_rows(binary, fixture):
+    """A row lowered to fit its block is reported by a row of no size."""
+    with gzip.open(fixture, "rt", encoding="utf-8") as source:
+        model = json.load(source)
+    factor = model["blocks"][0]["factors"][0]
+    factor["reduced"] = [0] * len(factor["fair"])
+    factor["reduced"][factor["fair"].index(40)] = 10
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "model.json.gz")
+        with gzip.open(path, "wt", encoding="utf-8") as output:
+            json.dump(model, output)
+        with run(binary, path) as terminal:
+            terminal.frame()
+            terminal.select("<changed while measuring>")
+            _, line = terminal.tree_row("<changed while measuring>")
+            assert " 0 B " in line, line
+            assert "it had grown by 10 B." in terminal.panel(), terminal.panel()
+            terminal.quit()
+
+
 if __name__ == "__main__":
     binary, fixture = sys.argv[1:]
     navigation(binary, fixture)
@@ -366,4 +389,5 @@ if __name__ == "__main__":
     kernel_size(binary, fixture)
     monochrome(binary, fixture)
     resize_keeps_scrolled_rows(binary, fixture)
+    lowered_rows(binary, fixture)
     print("PTY navigation, resize, help, colours, and terminal hangup passed")

@@ -6,9 +6,85 @@ import ncmu.model.model : Accounting, Bytes, DimensionId, HierarchyId, Model, Ro
 import ncmu.model.palette : slotCount;
 import ncmu.model.model : Place;
 import std.algorithm.iteration : sum;
-import std.algorithm.searching : countUntil, find;
+import std.algorithm.searching : canFind, countUntil, find;
+import std.algorithm.iteration : map;
+import std.file : readText;
+import ncmu.model.json : parseModel;
 import std.random : Mt19937, uniform;
 import std.range : empty, front;
+
+version (unittest)
+{
+    /// The fixture with some file rows marked as lowered to fit their block.
+    Model loweredFixture(long[string] byFile = ["document-000": 10, "document-001": 20, "<1 smaller files>": 5])
+    {
+        auto model = parseModel(readText("tests/fixtures/model.json"));
+        auto factor = &model.blocks[0].factors[0];
+        factor.reduced = new long[factor.fair.length];
+        foreach (row, value; factor.columns[DimensionId.file])
+            if (auto bytes = model.hierarchies[HierarchyId.file].names[value] in byFile)
+                factor.reduced[row] = *bytes;
+        return model;
+    }
+
+    private Node childNamed(Engine engine, Node parent, HierarchyId hierarchy, string name)
+    {
+        auto matches = engine.children(parent, hierarchy).order[0].find!(child => child.name == name);
+        assert(!matches.empty, "Missing child " ~ name);
+        return matches.front;
+    }
+
+    private long loweredBytes(const Node node)
+    {
+        return node.reductions.map!(reduction => reduction.bytes).sum;
+    }
+}
+
+unittest // Lowered rows add a sizeless row to splits by File and by kind of cached memory only.
+{
+    auto engine = new Engine(loweredFixture());
+    auto ram = engine.childNamed(engine.root(), HierarchyId.location, "RAM (physical)");
+    auto cache = engine.childNamed(ram, HierarchyId.type, "Cached files");
+    assert(engine.children(ram, HierarchyId.type).mark is null);
+    foreach (hierarchy; [HierarchyId.unit, HierarchyId.process, HierarchyId.program, HierarchyId.state])
+        assert(engine.children(cache, hierarchy).mark is null);
+
+    foreach (hierarchy; [HierarchyId.type, HierarchyId.file])
+    {
+        auto list = engine.children(cache, hierarchy);
+        auto mark = list.mark;
+        assert(mark.name == "<changed while measuring>" && mark.bytes == Bytes.init);
+        assert(loweredBytes(mark) == 35);
+        assert(engine.resolve(mark.key) is mark);
+        foreach (order; list.order)
+            assert(!order.canFind(mark));
+        foreach (other; 0 .. hierarchyCount)
+            assert(engine.exhausted(mark, cast(HierarchyId) other));
+    }
+    assert(!engine.sizedByFileList(cache));
+    assert(engine.sizedByFileList(engine.childNamed(cache, HierarchyId.type, "File data")));
+}
+
+unittest // Lowered rows leave every split an exact partition.
+{
+    checkRandomWalks(loweredFixture(), 1, 500);
+}
+
+unittest // The row covers the lowered rows within its parent, and no others.
+{
+    auto engine = new Engine(loweredFixture());
+    auto root = engine.root();
+    auto dirty = engine.childNamed(root, HierarchyId.state, "dirty");
+    assert(!engine.sizedByFileList(dirty));
+    assert(loweredBytes(engine.children(dirty, HierarchyId.file).mark) == 5);
+    auto mount = engine.childNamed(root, HierarchyId.file, "/");
+    assert(loweredBytes(engine.children(mount, HierarchyId.file).mark) == 35);
+    auto documents = engine.childNamed(mount, HierarchyId.file, "documents");
+    assert(loweredBytes(engine.children(documents, HierarchyId.file).mark) == 30);
+    assert(engine.sizedByFileList(documents));
+    auto archive = engine.childNamed(root, HierarchyId.file, "/mnt");
+    assert(engine.children(archive, HierarchyId.file).mark is null);
+}
 
 /// A manual driver can pass a loaded model directly.
 void checkRandomWalks(const Model model, uint seed = 0xC0FFEE, size_t walks = 2_000,

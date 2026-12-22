@@ -382,7 +382,7 @@ private struct Loader
 
     Factor readFactor(size_t index, uint factorIndex, ref Block block, string path)
     {
-        auto f = select!(["dimensions", "columns", "fair", "represented"], 4)(index, path);
+        auto f = select!(["dimensions", "columns", "fair", "represented", "reduced"], 4)(index, path);
         Factor factor;
         foreach (i, entry; items(f[0], Kind.array, memberPath(path, "dimensions")))
         {
@@ -414,6 +414,15 @@ private struct Loader
         enforce(factor.represented.length == factor.fair.length, memberPath(path, "represented") ~ ": wrong row count");
         foreach (i, dim; factor.dimensions)
             enforce(factor.columns[dim].length == factor.fair.length, at(memberPath(path, "columns"), i) ~ ": wrong row count");
+        if (f[4])
+        {
+            auto where = memberPath(path, "reduced");
+            // A lowered row has to be locatable in every hierarchy.
+            enforce(factor.dimensions.length == dimensionCount, where ~ ": expected a factor of all dimensions");
+            foreach (i, entry; items(f[4], Kind.array, where))
+                factor.reduced ~= number(entry, at(where, i));
+            enforce(factor.reduced.length == factor.fair.length, where ~ ": wrong row count");
+        }
 
         bool[uint[dimensionCount]] seen;
         foreach (row; 0 .. factor.fair.length)

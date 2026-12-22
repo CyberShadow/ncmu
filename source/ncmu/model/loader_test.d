@@ -87,6 +87,24 @@ unittest // Either accounting column may disagree with the block totals.
     }
 }
 
+unittest // Lowered bytes need one value per row of a factor of all dimensions.
+{
+    auto document = fixture();
+    auto factor = &document["blocks"].array[0]["factors"].array[0];
+    auto reduced = new JSONValue[(*factor)["fair"].array.length];
+    reduced[] = JSONValue(7);
+    (*factor)["reduced"] = JSONValue(reduced);
+    auto loaded = parseModel(document.toString()).blocks[0].factors[0];
+    assert(loaded.reduced.length == loaded.fair.length && loaded.reduced[0] == 7);
+    (*factor)["reduced"] = JSONValue(reduced[1 .. $]);
+    assertRejected(document, "$.blocks[0].factors[0].reduced");
+
+    document = fixture();
+    factor = &document["blocks"].array[1]["factors"].array[1];
+    (*factor)["reduced"] = JSONValue([0, 0]);
+    assertRejected(document, "$.blocks[1].factors[1].reduced");
+}
+
 unittest // A dimension missing from a block is rejected.
 {
     auto document = fixture();

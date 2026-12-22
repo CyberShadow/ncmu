@@ -2,7 +2,7 @@
 module ncmu.view.state;
 
 import std.algorithm : canFind, clamp, count, endsWith, find, max, min, reverse, startsWith;
-import ncmu.model.engine : Engine, Node;
+import ncmu.model.engine : Engine, Node, StepKind;
 import ncmu.model.model : Accounting, HierarchyId, Model, Role, displayText;
 import ncmu.view.layout : Expansion, LayoutContext, Marker, Row, autoExpand, flatten, moreSuffix;
 
@@ -383,7 +383,8 @@ struct ViewState
                     selection = context.children(parent)[first].key;
                     return true;
                 }
-                if (row.marker == Marker.leaf && action != Navigate.enter)
+                // The mark holds no bytes to open as a view.
+                if (row.marker == Marker.leaf && (action != Navigate.enter || node.step.kind == StepKind.changed))
                 {
                     message = "no children";
                     return false;
