@@ -41,6 +41,8 @@
           cp ${./tools/memory-model/model_schema.py} model_schema.py
           python3 - <<'PY'
           import gzip
+          import json
+          import subprocess
           from model_schema import check_model, load_model
 
           def check_written():
@@ -50,6 +52,19 @@
               assert "diagnostics" not in model
 
           check_written()
+          # Lowered rows of a factor of type and file, in both orders.
+          for order in (slice(None), slice(None, None, -1)):
+              with open("tests/fixtures/model.json") as stream:
+                  document = json.load(stream)
+              factor = document["blocks"][1]["factors"][1]
+              assert factor["dimensions"] == ["type", "file"]
+              for name in ("dimensions", "columns"):
+                  factor[name] = factor[name][order]
+              factor["reduced"] = [7] + [0] * (len(factor["fair"]) - 1)
+              with open("lowered-model.json", "w") as stream:
+                  json.dump(document, stream)
+              subprocess.run(["./write-model", "lowered-model.json", "written-model.json.gz"], check=True)
+              check_written()
           PY
           runHook postBuild
         '';

@@ -1,9 +1,8 @@
 # Prepare a memory model
 
-The model builder accepts the specific format-1 snapshot profile it was
-written for. It requires exactly 67,498,495 PFN entries and the meminfo
-counters used by that capture. General Linux snapshots may require a
-different builder.
+The model builder reads the format-1 snapshots produced by
+`memory-snapshot/capture.py`. It derives the number of page-frame entries from
+the captured memory ranges and checks the length of each page-frame file.
 
 Run from the repository root on the capture host. Capture and census need
 root access. Model building needs Python 3.10 or later with NumPy. The

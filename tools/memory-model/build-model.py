@@ -26,7 +26,6 @@ from model_schema import (
 
 PAGE = 4096
 THREAD_SIZE = 16 * 1024  # x86-64 kernel stack per thread, without KASAN.
-PFNS = 67_498_495
 CHUNK = 1 << 20
 MASK = (1 << 55) - 1
 FREE, ANON, CACHE, SHMEM, SLAB, TABLES, SWAPCACHE, OTHER = range(8)
@@ -96,12 +95,12 @@ def zone_ranges(zoneinfo, iomem):
     ])
 
 
-def load_words(path):
-    words = np.empty(PFNS, dtype="<u8")
+def load_words(path, pfns):
+    words = np.empty(pfns, dtype="<u8")
     view = memoryview(words).cast("B")
     with gzip.open(path, "rb") as stream:
         if stream.readinto(view) != len(view) or stream.read(1):
-            raise ValueError(f"{path.name}: expected exactly {PFNS:,} entries")
+            raise ValueError(f"{path.name}: expected exactly {pfns:,} entries")
     return words
 
 
@@ -212,7 +211,7 @@ def read_pagemap(directory, ranges, observed, owners, charge, processes, unit_by
                 span = np.searchsorted(starts, pfns, side="right") - 1
                 valid = (span >= 0) & (pfns < ends[span]) & (pfns != 0)
                 diagnostics["masked_or_out_of_range_entries"] += int((~valid).sum())
-                pfn = (pfns[valid] - skips[span[valid]]).astype(np.int32)
+                pfn = (pfns[valid] - skips[span[valid]]).astype(np.int64)
                 if pfn.size:
                     np.add.at(observed, pfn, 1)
                     # A matching charge takes precedence over PID order.
@@ -352,6 +351,24 @@ def unit_weights(groups, field, metric):
     return direct
 
 
+def swap_device_weights(groups):
+    # Subtract compressed bytes from the same ancestor that carries their
+    # swap charge when an intermediate group has no swap counter.
+    inclusive = {row["path"]: (int(files["memory.swap.current"]),
+                              counters(files.get("memory.stat", "")).get("zswapped", 0))
+                 for row in groups if "memory.swap.current" in (files := row["files"])}
+    direct = {path: list(amounts) for path, amounts in inclusive.items()}
+    for path, (charge, compressed) in inclusive.items():
+        while path != "/":
+            path = path.rpartition("/")[0] or "/"
+            if path in direct:
+                direct[path][0] -= charge
+                direct[path][1] -= compressed
+                break
+    return {path: max(0, charge - max(0, compressed))
+            for path, (charge, compressed) in direct.items()}
+
+
 NONE = (Generated("<none>", "outside"),)
 UNOWNED = (Generated("<not owned by a process>", "outside"),)
 UNOWNED_NOTE = ("The kernel records no owning process for this memory: caches, per-CPU data and "
@@ -433,9 +450,8 @@ def snapshot(directory, threshold, stats, stage, crawled, reading):
     mem = counters(reading["meminfo"] if reading else globals_["/proc/meminfo"], 1024)
     zone = globals_["/proc/zoneinfo"]
     ranges = zone_ranges(zone, globals_["/proc/iomem"])
-    pfns = PFNS
+    pfns = sum(b - a for a, b in ranges)
     chunk = CHUNK
-    assert sum(b - a for a, b in ranges) == pfns
     groups = sorted(records(directory / "cgroups.jsonl.gz"), key=lambda r: r["inode"])
     unit_by_path = {r["path"]: i for i, r in enumerate(groups)}
     root = unit_by_path["/"]
@@ -467,9 +483,9 @@ def snapshot(directory, threshold, stats, stage, crawled, reading):
         return (*path[:-1], leaf)
 
     stage("metadata")
-    flags = load_words(directory / "kpageflags.bin.gz")
-    count = load_words(directory / "kpagecount.bin.gz").astype(np.uint32)
-    raw_charge = load_words(directory / "kpagecgroup.bin.gz")
+    flags = load_words(directory / "kpageflags.bin.gz", pfns)
+    count = load_words(directory / "kpagecount.bin.gz", pfns).astype(np.uint32)
+    raw_charge = load_words(directory / "kpagecgroup.bin.gz", pfns)
     charge = np.empty(pfns, dtype=np.int32)
     kind = np.empty(pfns, dtype=np.uint8)
     state = np.zeros(pfns, dtype=np.uint8)
@@ -606,13 +622,16 @@ def snapshot(directory, threshold, stats, stage, crawled, reading):
     # vmalloc pages, so VmallocUsed includes KernelStack.
     kernel = {
         SLAB_TYPE: (mem["Slab"], "slab"), labels[TABLES]: (mem["PageTables"], "pagetables"),
-        generated("Kernel", "VM guest / secondary page tables"): (mem["SecPageTables"], "sec_pagetables"),
+        generated("Kernel", "VM guest / secondary page tables"): (mem.get("SecPageTables"), "sec_pagetables"),
         generated("Kernel", "Thread stacks"): (mem["KernelStack"], "kernel_stack"),
         generated("Kernel", "Per-CPU data"): (mem["Percpu"], "percpu"),
         VMALLOC: (mem["VmallocUsed"] - mem["KernelStack"], "vmalloc"),
-        generated("Kernel", "Graphics driver (GPU)"): (mem["GPUActive"], "gpu"),
-        generated("Kernel", "Huge page pool"): (mem["Hugetlb"], "hugetlb"),
+        generated("Kernel", "Graphics driver (GPU)"): (mem.get("GPUActive"), "gpu"),
+        generated("Kernel", "Huge page pool"): (mem.get("Hugetlb"), "hugetlb"),
     }
+    # Absent where the kernel's version or configuration has no such figure.
+    kernel = {typ: figure for typ, figure in kernel.items() if figure[0] is not None}
+    zswap_pool = mem.get("Zswap", 0)
     # The page scan is one near-instant inventory, and the census and pagemap
     # join onto it. It sizes the classes it tells apart, and meminfo the rest.
     budgets = {k: int(physical[k].sum()) * PAGE for k in (FREE, ANON, CACHE, SHMEM, SWAPCACHE)}
@@ -629,8 +648,8 @@ def snapshot(directory, threshold, stats, stage, crawled, reading):
         generated("Reserved at boot"): reserve,
     }
     budgets[OTHER] = mem["MemTotal"] + reserve - (
-        sum(budgets.values()) + sum(extras.values()) + mem["Zswap"] + sum(n for n, _ in kernel.values()))
-    if min(*budgets.values(), *extras.values(), mem["Zswap"], *(n for n, _ in kernel.values())) < 0:
+        sum(budgets.values()) + sum(extras.values()) + zswap_pool + sum(n for n, _ in kernel.values()))
+    if min(*budgets.values(), *extras.values(), zswap_pool, *(n for n, _ in kernel.values())) < 0:
         raise ValueError(f"Inconsistent RAM budgets: {budgets}, {extras}")
     main = {}
     cache_residual = {}
@@ -697,7 +716,7 @@ def snapshot(directory, threshold, stats, stage, crawled, reading):
 
     zswap = (ZSWAP,)
     weights = unit_weights(groups, "memory.zswap.current", lambda s: int(s or 0))
-    fitted, stats["zswap_ram_units"] = unit_marginal(weights, zswap, RAM, mem["Zswap"])
+    fitted, stats["zswap_ram_units"] = unit_marginal(weights, zswap, RAM, zswap_pool)
     main.update(fitted)
     slab = {}
     for line in globals_["/proc/slabinfo"].removesuffix("\n").split("\n")[2:]:
@@ -740,12 +759,12 @@ def snapshot(directory, threshold, stats, stage, crawled, reading):
     stats["swap_process"].append(summarize(fitted))
     main.update(fitted)
     logical = unit_weights(groups, "memory.stat", lambda s: counters(s).get("zswapped", 0))
-    swap_charge = unit_weights(groups, "memory.swap.current", lambda s: int(s or 0))
-    device = {p: max(0, n - max(0, logical[p])) for p, n in swap_charge.items()}
+    device = swap_device_weights(groups)
     swap_units = {}
     stats["swap_unit_marginals"] = {}
-    for leaf, weights, budget in (("Compressed in RAM", logical, mem["Zswapped"]),
-                                  ("On swap device", device, swap_total - mem["Zswapped"])):
+    zswapped = mem.get("Zswapped", 0)
+    for leaf, weights, budget in (("Compressed in RAM", logical, zswapped),
+                                  ("On swap device", device, swap_total - zswapped)):
         fitted, sizes = unit_marginal(weights, (swap_type[0], Generated(leaf)), SWAP, budget)
         stats["swap_unit_marginals"][leaf] = sizes
         swap_units.update(fitted)

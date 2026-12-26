@@ -239,6 +239,7 @@ def check_model(model):
     except ValueError as exc:
         raise ValueError(f"$.captured_at: {exc}") from exc
     check_names(model["provenance"], "$.provenance")
+    reference_totals = dict(rss_bytes=0, swap_ref_bytes=0)
     for pid, process in model["processes"].items():
         path = f"$.processes[{pid!r}]"
         require(type(pid) is str and re.fullmatch(r"[1-9][0-9]*", pid) is not None,
@@ -248,6 +249,9 @@ def check_model(model):
                                         swap_ref_bytes=int))
         for field in ("ppid", "rss_bytes", "swap_ref_bytes"):
             check_bytes(process[field], f"{path}.{field}")
+        for field in reference_totals:
+            reference_totals[field] += process[field]
+            require(reference_totals[field] <= (1 << 63) - 1, f"{path}.{field}", "process reference total overflow")
         if process["uid"] is not None:
             require(process["uid"] >= 0, path + ".uid", "expected nonnegative integer")
     hierarchy_ids = {*dict(DIMENSIONS), "program"}
@@ -324,6 +328,7 @@ def check_model(model):
         if dim == "process":
             check_pid_mapping(dimension["hierarchies"], model["processes"], path)
     require(sizes.keys() == dict(DIMENSIONS).keys(), "$.dimensions", "wrong dimension set")
+    reduced_total = 0
     for b, block in enumerate(model["blocks"]):
         path = f"$.blocks[{b}]"
         check_fields(block, path, dict(source=str, totals=list, factors=list))
@@ -364,11 +369,16 @@ def check_model(model):
                     check_bytes(amount, f"{prefix}.{account}[{i}]")
                 require(sum(amounts) == total, f"{prefix}.{account}", "sum differs from block total")
             if "reduced" in factor:
-                # A lowered row has to be locatable in every hierarchy.
-                require(len(dimensions) == len(sizes), prefix + ".reduced", "expected a factor of all dimensions")
+                # A lowered row has to be locatable in every hierarchy, or be a file of an
+                # object cache, whose size by type the cache itself gives.
+                require(len(dimensions) == len(sizes) or set(dimensions) == {"type", "file"},
+                        prefix + ".reduced", "expected a factor of all dimensions, or of type and file")
                 require(len(factor["reduced"]) == rows, prefix + ".reduced", "wrong row count")
                 for i, amount in enumerate(factor["reduced"]):
-                    check_bytes(amount, f"{prefix}.reduced[{i}]")
+                    reduced_path = f"{prefix}.reduced[{i}]"
+                    check_bytes(amount, reduced_path)
+                    reduced_total += amount
+                    require(reduced_total <= (1 << 63) - 1, reduced_path, "model reduced total overflow")
         require(seen == sizes.keys(), path + ".factors", f"missing dimensions {sorted(sizes.keys() - seen)}")
 
 

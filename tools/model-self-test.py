@@ -9,6 +9,7 @@ import gzip
 from itertools import permutations, product
 from io import StringIO
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+
+import numpy as np
 
 TOOLS = Path(__file__).resolve().parent
 FIXTURES = TOOLS.parent / "tests" / "fixtures"
@@ -114,8 +117,18 @@ def vmalloc_areas(*areas):
 
 def build(directory, threshold):
     builder = BUILDER["build"]
-    with patch.dict(builder.__globals__, PFNS=13, CHUNK=5), redirect_stderr(StringIO()):
+    with patch.dict(builder.__globals__, CHUNK=5), redirect_stderr(StringIO()):
         return builder(directory, threshold, "2026-03-01T10:20:30Z")
+
+
+def add_reductions(blocks, second_amount):
+    for factor, amount in ((blocks[0]["factors"][0], (1 << 63) - 2),
+                           (blocks[1]["factors"][1], second_amount)):
+        factor["reduced"] = [0] * len(factor["fair"])
+        factor["reduced"][0] = amount
+
+
+REDUCED_OVERFLOW = "$.blocks[1].factors[1].reduced[0]: model reduced total overflow"
 
 
 def folio_inode(inode, path, *rows, superblock=1, btrfs_root=5, kind="disk", generation=2):
@@ -220,6 +233,27 @@ class FixtureTests(unittest.TestCase):
 
     def test_fixture_is_valid(self):
         check_model(self.model)
+
+    def test_largest_reduced_total_is_valid(self):
+        add_reductions(self.model["blocks"], 1)
+        check_model(self.model)
+
+    def test_reduced_total_overflow_across_blocks(self):
+        add_reductions(self.model["blocks"], 2)
+        with self.assertRaisesRegex(ValueError, "^" + re.escape(REDUCED_OVERFLOW) + "$"):
+            check_model(self.model)
+
+    def test_process_reference_totals_overflow(self):
+        for field in ("rss_bytes", "swap_ref_bytes"):
+            with self.subTest(field=field):
+                processes = list(self.model["processes"].values())
+                saved = processes[1][field]
+                processes[1][field] = (1 << 63) - 1
+                try:
+                    with self.assertRaisesRegex(ValueError, field):
+                        check_model(self.model)
+                finally:
+                    processes[1][field] = saved
 
     def test_fixture_regenerates_byte_for_byte(self):
         # The generator writes beside itself and loads tools relative to that location.
@@ -646,6 +680,16 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(sum(sum(n for path, n in values[account].items() if path[0] == "Swap")
                                  for (_, dim), values in totals.items() if dim == "location"),
                              (12 - 4) * 1024)
+
+    def test_swap_device_charge_carries_through_a_group_without_a_counter(self):
+        groups = [
+            {"path": "/", "files": {"memory.swap.current": "32768", "memory.stat": "zswapped 16384\n"}},
+            {"path": "/parent", "files": {"memory.stat": "zswapped 8192\n"}},
+            {"path": "/parent/child", "files": {
+                "memory.swap.current": "12288", "memory.stat": "zswapped 4096\n"}},
+        ]
+        self.assertEqual(BUILDER["swap_device_weights"](groups),
+                         {"/": 8192, "/parent/child": 8192})
 
     def test_pruning_preserves_each_marginal_in_both_accountings(self):
         replacements = {
@@ -1242,7 +1286,7 @@ class CaptureTests(unittest.TestCase):
             output = directory / "model.json.gz"
             launcher = ("import runpy, sys; "
                         "main = runpy.run_path(sys.argv.pop(1))['main']; "
-                        "main.__globals__.update(PFNS=13, CHUNK=5); main()")
+                        "main.__globals__.update(CHUNK=5); main()")
             subprocess.run(
                 [sys.executable, "-IB", "-X", "utf8=0", "-c", launcher,
                  TOOLS / "memory-model" / "build-model.py", directory, output],
@@ -1415,6 +1459,22 @@ class ScanTests(unittest.TestCase):
 
     STALE = dict(MemTotal=48, MemFree=12, AnonPages=32, Cached=4)
 
+    def test_builder_rejects_reduced_total_overflow(self):
+        builder = BUILDER["build"]
+        encode_blocks = builder.__globals__["encode_blocks"]
+
+        def encode_with_overflow(*args):
+            dimensions, blocks = encode_blocks(*args)
+            add_reductions(blocks, 2)
+            return dimensions, blocks
+
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            synthetic_capture(directory)
+            with patch.dict(builder.__globals__, encode_blocks=encode_with_overflow):
+                with self.assertRaisesRegex(ValueError, "^" + re.escape(REDUCED_OVERFLOW) + "$"):
+                    build(directory, 0)
+
     def test_scanned_classes_keep_their_scan_size_and_report_meminfo(self):
         with TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -1454,6 +1514,32 @@ class ScanTests(unittest.TestCase):
                   if key[0][0] == "Cached files"]
         self.assertEqual(mapped, [])
 
+    def test_page_indices_beyond_31_bits(self):
+        def untouched(dtype, length):
+            # Address space only: the test writes a few pages of it.
+            flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | 0x4000  # MAP_NORESERVE
+            return np.frombuffer(mmap.mmap(-1, length * dtype(0).itemsize, flags=flags), dtype=dtype)
+
+        pages = 2**31 + 16
+        pfn = 2**31 + 5
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for name, row in (
+                    ("smaps", dict(pid=7, text="1000-2000 rw-p 00000000 00:00 0\nRss: 4 kB\nSwap: 0 kB\n"
+                                              "Private_Hugetlb: 0 kB\nShared_Hugetlb: 0 kB\n")),
+                    ("pagemap", dict(pid=7, start=0x1000, end=0x2000, offset=0, entries=1))):
+                with gzip.open(directory / f"{name}.jsonl.gz", "wt") as out:
+                    out.write(json.dumps(row) + "\n")
+            with gzip.open(directory / "pagemap.bin.gz", "wb") as out:
+                out.write(struct.pack("<Q", 1 << 63 | pfn))
+            observed = untouched(np.uint32, pages)
+            owners = untouched(np.uint32, pages)
+            charge = untouched(np.int32, pages)
+            resident, _, _ = BUILDER["read_pagemap"](
+                directory, [[0, pages]], observed, owners, charge, {7: {"unit": "/"}}, {"/": 0})
+            self.assertEqual(observed[pfn], 1)
+            self.assertEqual(resident[0][-1].tolist(), [pfn])
+
     def test_reading_taken_at_the_scan_replaces_the_start_meminfo(self):
         builder = BUILDER["build"]
         with TemporaryDirectory() as temporary:
@@ -1462,7 +1548,7 @@ class ScanTests(unittest.TestCase):
             meminfo, = (row["text"] for row in BUILDER["records"](directory / "global.jsonl.gz")
                         if row["path"] == "/proc/meminfo")
             reading = dict(time="2026-03-01T10:25:00+00:00", meminfo=meminfo.replace("Slab: 8", "Slab: 4"))
-            with patch.dict(builder.__globals__, PFNS=13, CHUNK=5), redirect_stderr(StringIO()):
+            with patch.dict(builder.__globals__, CHUNK=5), redirect_stderr(StringIO()):
                 model = builder(directory, 0, "2026-03-01T10:20:30Z", True, reading)
         self.assertEqual(blocks(model)["Slab"]["totals"], [PAGE] * 2)
         self.assertEqual(model["diagnostics"]["meminfo_read_at"], reading["time"])
@@ -1583,17 +1669,39 @@ class FolioMergeTests(unittest.TestCase):
                          {("disk cache, unit /, clean", 3 * PAGE, PAGE),
                           ("disk cache, unit /gone/new, clean", 0, 2 * PAGE)})
 
-    def test_a_lowered_row_must_name_every_dimension(self):
+    def test_a_lowered_row_is_of_every_dimension_or_of_type_and_file(self):
         merged = self.cell(*self.inodes(9))
         factor, = blocks(merged)["Unmapped disk cache"]["factors"]
         short = deepcopy(merged)
         blocks(short)["Unmapped disk cache"]["factors"][0]["reduced"].append(0)
         with self.assertRaisesRegex(ValueError, "reduced: wrong row count"):
             check_model(short)
-        factor = next(f for f in blocks(merged)["Slab"]["factors"])
-        factor["reduced"] = [0] * len(factor["fair"])
-        with self.assertRaisesRegex(ValueError, "reduced: expected a factor of all dimensions"):
+        # One row of each block total in every factor, so that any set of dimensions fits.
+        block = blocks(merged)["Slab"]
+        location = next(f for f in block["factors"] if "location" in f["dimensions"])
+        ram = location["columns"][location["dimensions"].index("location")][0]
+        names = ["type", "location", "unit", "process", "file", "state"]
+
+        def lowered(dimensions, reduced):
+            rest = [name for name in names if name not in dimensions]
+            block["factors"] = [
+                dict(dimensions=group, columns=[[ram if name == "location" else 0] for name in group],
+                     fair=[block["totals"][0]], represented=[block["totals"][1]])
+                for group in (dimensions, rest) if group]
+            block["factors"][0]["reduced"] = reduced
             check_model(merged)
+
+        for dimensions in (["type", "file"], ["file", "type"], names):
+            lowered(dimensions, [7])
+            with self.assertRaisesRegex(ValueError, "expected nonnegative integer bytes"):
+                lowered(dimensions, [-1])
+            for wrong in ([], [7, 7]):
+                with self.assertRaisesRegex(ValueError, "reduced: wrong row count"):
+                    lowered(dimensions, wrong)
+        for dimensions in (["type"], ["file"], names[:-1], ["type", "location"]):
+            with self.assertRaisesRegex(ValueError,
+                                        "reduced: expected a factor of all dimensions, or of type and file"):
+                lowered(dimensions, [7])
 
     def test_unmapped_in_memory_files_are_attributed(self):
         synthetic_capture(self.directory, meminfo=dict(Shmem=4))
