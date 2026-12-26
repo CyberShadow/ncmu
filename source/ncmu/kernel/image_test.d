@@ -1,4 +1,4 @@
-/// Synthetic kernel memory for tests: objects
+/// Kernel memory as `ncmu.collect.files` reads it, made up for tests: objects
 /// with the offsets of `testLayout`, in one segment of a core.
 module ncmu.kernel.image_test;
 
