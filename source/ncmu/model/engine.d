@@ -1029,3 +1029,43 @@ final class Engine
         }
     }
 }
+
+unittest // The coordinator hands over cached default splits before the view uses the engine.
+{
+    import core.sys.posix.poll : pollfd, POLLIN;
+    import ncmu.collect.collector : pollTest, ScanResult, ScanState, ThreadCollector, WorkEstimate;
+    import ncmu.model.json : parseModel;
+    import std.file : readText;
+
+    static final class TestCollector : ThreadCollector
+    {
+        this()
+        {
+            super(["Collect"], [WorkEstimate(1, 1)]);
+        }
+
+        override ScanResult collect()
+        {
+            return ScanResult(parseModel(readText("tests/fixtures/model.json")));
+        }
+    }
+
+    auto collector = new TestCollector;
+    collector.start(&Engine.prepareBrowser);
+    pollfd ready = { fd: collector.descriptor(), events: POLLIN };
+    assert(pollTest(ready, 5000) == 1);
+    assert(collector.progress().state == ScanState.finished);
+    auto engine = collector.takeResult().engine;
+    auto root = engine.root();
+    // Read the cache directly. Calling children() would fill missing entries.
+    assert(root.grouped[HierarchyId.location], "Default root split was not prepared");
+    auto top = root.lists[HierarchyId.location].order[Accounting.fair];
+    assert(top.length == 2);
+    foreach (child; top)
+    {
+        auto split = child.constraints[HierarchyId.location].node == engine.model.ram
+            ? HierarchyId.type : HierarchyId.location;
+        assert(child.grouped[split], "Default child split was not prepared: " ~ child.name);
+        assert(child.lists[split].order[Accounting.fair].length);
+    }
+}
