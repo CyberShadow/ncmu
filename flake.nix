@@ -12,12 +12,8 @@
         root = ./.;
         fileset = pkgs.lib.fileset.unions [
           ./source ./dub.sdl ./dub-lock.json ./dub.selections.json
-          ./tests/fixtures/model.json
-          ./tests/checks.d
-          ./tests/vm/kernel_probe.d
-          ./tests/replay.d
-          ./tests/sidecar.d
-          ./tests/namebench.d
+          ./tests/fixtures/model.json ./tests/checks.d ./tests/vm/kernel_probe.d
+          ./tests/replay.d ./tests/sidecar.d ./tests/scantest.d ./tests/namebench.d
           ./tests/hostbench.d ./tests/latency.d ./tests/machine.d
         ];
       };
@@ -105,10 +101,20 @@
         runHook postInstall
       '';
     });
+    # What tests/vm/scan.nix runs beside ncmu; no package installs it.
+    scanTest = pkgs.buildDubPackage (build // {
+      pname = "ncmu-scantest";
+      dubFlags = [ "--config=scantest" ];
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 ncmu-scantest "$out/bin/ncmu-scantest"
+        runHook postInstall
+      '';
+    });
     python = pkgs.python3.withPackages (ps: [ ps.pyte ps.numpy ]);
   in {
     packages.${system}.default = ncmu;
-    legacyPackages.${system} = { inherit nameBench kernelProbe ncmu; };
+    legacyPackages.${system} = { inherit kernelProbe nameBench ncmu scanTest; };
     checks.${system} = {
       unittests = pkgs.buildDubPackage (build // {
         pname = "ncmu-unittests";
@@ -186,6 +192,8 @@
         done
         python3 -B ${./tests}/replay_cases.py ${replay}/bin/ncmu-replay \
           ${./tools/memory-model}/build-model.py
+        # What the VM tests require of a scan, against invented wrong ones.
+        PYTHONPATH=$PYTHONPATH:${./tests} python3 -B ${./tests}/vm/scan/check_test.py
         touch "$out"
       '';
     };

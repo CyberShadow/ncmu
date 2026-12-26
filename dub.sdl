@@ -43,6 +43,14 @@ configuration "namebench" {
     sourceFiles "tests/namebench.d" "tests/machine.d"
     excludedSourceFiles "source/ncmu/main.d"
 }
+// The full scan with a forced full pagemap read and a dump of entries, for the
+// VM tests.
+configuration "scantest" {
+    targetName "ncmu-scantest"
+    mainSourceFile "tests/scantest.d"
+    sourceFiles "tests/scantest.d" "tests/sidecar.d"
+    excludedSourceFiles "source/ncmu/main.d"
+}
 // Two scans in a row of a synthetic machine as large as a 256 GiB workstation,
 // with what each phase holds.
 configuration "hostbench" {
