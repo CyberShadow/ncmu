@@ -1,8 +1,16 @@
-# Prepare a memory model
+# Reference tools for memory models
+
+For a scan of the running system, use [the native collector](../README.md#scanning).
+`ncmu -o FILE` produces a schema v3 snapshot directly. The Python capture,
+census and model tools below remain available as a reference and for replaying
+older captures. The browser can open the schema v3 models they produce.
 
 The model builder reads the format-1 snapshots produced by
 `memory-snapshot/capture.py`. It derives the number of page-frame entries from
 the captured memory ranges and checks the length of each page-frame file.
+For buddy-free pages, the builder uses the captured cgroup. The native scan
+uses the same attribution as for a free page without a
+cgroup, since the separate cgroup reading can reflect later reuse.
 
 Run from the repository root on the capture host. Capture and census need
 root access. Model building needs Python 3.10 or later with NumPy. The

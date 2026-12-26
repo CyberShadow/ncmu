@@ -38,6 +38,27 @@
         runHook postInstall
       '';
     });
+    # ncmu with a collector that tests drive; the package does not install it.
+    scripted = pkgs.buildDubPackage (build // {
+      pname = "ncmu-scripted";
+      buildPhase = let
+        dependency = name: "$DUB_HOME/packages/${name}/${(builtins.fromJSON
+          (builtins.readFile ./dub-lock.json)).dependencies.${name}.version}";
+      in ''
+        runHook preBuild
+        # The optimisation and checks of the "checked" build type.
+        ldc2 -O3 -enable-inlining -i -Isource -I"${dependency "ae"}" \
+          -I"${dependency "ncurses"}/ncurses/source" -L-lncursesw -L-lz -L--wrap=wgetch \
+          -L--wrap=clock_gettime \
+          ${./tests/scripted-collector.d} -of=scripted-collector
+        runHook postBuild
+      '';
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 scripted-collector "$out/bin/scripted-collector"
+        runHook postInstall
+      '';
+    });
     python = pkgs.python3.withPackages (ps: [ ps.pyte ps.numpy ]);
   in {
     packages.${system}.default = ncmu;
@@ -80,6 +101,8 @@
               subprocess.run(["./write-model", "lowered-model.json", "written-model.json.gz"], check=True)
               check_written()
           PY
+          PYTHONPATH="$PWD" python3 ${./tests/save_scan.py} ${scripted}/bin/scripted-collector \
+            tests/fixtures/model.json
           runHook postBuild
         '';
         installPhase = ''
@@ -94,6 +117,8 @@
       } ''
         gzip -n -c ${./tests/fixtures/model.json} > model.json.gz
         python ${./tests/pty_smoke.py} ${ncmu}/bin/ncmu model.json.gz
+        python ${./tests}/pty_scan.py ${scripted}/bin/scripted-collector \
+          ${./tests/fixtures/model.json} ${./source}
         touch "$out"
       '';
     };

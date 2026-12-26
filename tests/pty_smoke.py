@@ -15,6 +15,7 @@ import sys
 import tempfile
 import termios
 import time
+import tty
 from contextlib import contextmanager
 
 import pyte
@@ -77,16 +78,26 @@ class Terminal:
         self.output.extend(chunk)
         return chunk
 
+    markers = re.compile(rb"\x1b]2;ncmu-frame:(\d+);([0-9a-f]*);([0-9a-f]*)\x07")
+
+    def consume_frame(self):
+        marker = self.markers.search(self.pending)
+        if marker is None:
+            return False
+        assert int(marker[1]) == self.frames + 1, marker[0]
+        self.phase, self.count = (bytes.fromhex(part.decode()).decode(errors="replace")
+                                  for part in marker.groups()[1:])
+        self.stream.feed(self.pending[:marker.start()])
+        self.pending = self.pending[marker.end():]
+        self.frames += 1
+        return True
+
     def frame(self, timeout=TIMEOUT):
         deadline = time.monotonic() + timeout
-        marker = f"\x1b]2;ncmu-frame:{self.frames + 1}\x07".encode()
-        while marker not in self.pending:
+        while not self.consume_frame():
             chunk = self.read(deadline)
-            assert chunk, f"Terminal closed before {marker!r}: {self.output[-4096:]!r}"
+            assert chunk, f"Terminal closed before frame {self.frames + 1}: {self.output[-4096:]!r}"
             self.pending += chunk
-        frame, self.pending = self.pending.split(marker, 1)
-        self.stream.feed(frame)
-        self.frames += 1
 
     def key(self, key, *, timeout=TIMEOUT):
         os.write(self.master, key)
@@ -128,17 +139,26 @@ def set_size(fd, width, height):
 
 
 @contextmanager
-def run(binary, fixture, colorterm="", *, size=(100, 30), **overrides):
+def run(binary, fixture, colorterm="", *, size=(100, 30), queued_key=b"", **overrides):
     master, slave = pty.openpty()
     terminal = None
+
+    def prepare():
+        signal.signal(signal.SIGWINCH, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGWINCH,))
+
     try:
         try:
             set_size(slave, *size)
+            if queued_key:
+                tty.setcbreak(slave)
+                os.write(master, queued_key)
             process = subprocess.Popen(
                 [binary, fixture],
                 stdin=slave,
                 stdout=slave,
                 stderr=slave,
+                preexec_fn=prepare,
                 env={
                     **{key: value for key, value in os.environ.items() if key != "ESCDELAY"},
                     "TERM": "xterm-256color",
@@ -242,13 +262,43 @@ def navigation(binary, fixture):
         terminal.quit()
 
         stats = re.search(
-            rb"NCMU_FRAME_STATS max=([\d.]+) ms mean=([\d.]+) ms frames=(\d+)",
+            rb"NCMU_FRAME_STATS max=[\d.]+ ms mean=[\d.]+ ms frames=(\d+)"
+            rb" cpu-max=([\d.]+) ms cpu-mean=([\d.]+) ms",
             terminal.output,
         )
         assert stats, terminal.output[-4096:]
-        maximum, mean, frames = stats.groups()
+        frames, maximum, mean = stats.groups()
         assert int(frames) >= 1 and 0 <= float(mean) <= float(maximum) < 100, stats[0]
         print(stats[0].decode())
+
+
+def startup_key(binary, fixture):
+    with run(binary, fixture, queued_key=b"j") as terminal:
+        terminal.frame()
+        terminal.frame()
+        assert terminal.screen.display[9][47] == "▏", terminal.screen.display[9]
+        terminal.quit()
+
+        stats = re.search(rb"NCMU_FRAME_STATS max=([\d.]+) ms mean=[\d.]+ ms frames=1\b",
+                          terminal.output)
+        assert stats, terminal.output[-4096:]
+        assert 0 < float(stats[1]) < TIMEOUT * 1000, stats[0]
+
+
+def saved_help(binary, fixture):
+    with run(binary, fixture, size=(100, 40)) as terminal:
+        terminal.frame()
+        screen = terminal.screen
+        terminal.key(b"?")
+        assert screen.display[0].strip() == "ncmu Help", screen.display[0]
+        rescan_controls = [line.strip() for line in screen.display[1:-1]
+                           if line.lstrip().startswith("r ")]
+        terminal.key(b"\x1b")
+        terminal.key(b"r")
+        footer = screen.display[-1].strip()
+        assert footer.startswith("A saved snapshot. ncmu without a file scans this system."), footer
+        terminal.quit()
+        assert not rescan_controls, f"Saved help offers rescan: {rescan_controls}"
 
 
 def back_restores_cursor(binary, fixture):
@@ -402,6 +452,8 @@ if __name__ == "__main__":
     binary, fixture = sys.argv[1:]
     reduced_total_overflow(binary, fixture)
     navigation(binary, fixture)
+    startup_key(binary, fixture)
+    saved_help(binary, fixture)
     back_restores_cursor(binary, fixture)
     split_cycling(binary, fixture)
     indexed_colors(binary, fixture)

@@ -3,8 +3,10 @@
 ncmu is an ncdu-like tool for understanding Linux memory usage.
 
 The goal is to provide an extremely detailed, multi-axis view of what exactly
-is using memory. The tool should offer a live top-down view, like htop, as well
-as the ability to drill down and understand exact usage to full granularity.
+is using memory. The tool should offer a top-down view of the system at the
+moment of the scan, as well as the ability to drill down and understand exact
+usage to full granularity. ncmu scans once at start and again on request,
+keeping the view.
 
 The tool should be able to attribute memory usage to code (programs, daemons,
 services) which allocated / owns it:
@@ -23,10 +25,10 @@ services) which allocated / owns it:
 - The tool should allow viewing usage from multiple perspectives if applicable,
   e.g. physical RAM vs. virtual memory (thus including swap / paged-out pages).
 
-- When regular Linux kernel APIs are insufficient to obtain the necessary level
-  of detail, the tool should use whatever is necessary (eBPF, custom modules,
-  stopping short of kernel patches) to obtain this information, with
-  progressive enhancement or graceful degradation when not available.
+- When Linux counters and process data are insufficient, ncmu can read kernel
+  memory for more detail. It uses read-only access to `/proc`, `/sys`, the
+  cgroup filesystem and kernel memory. When access is restricted, ncmu shows
+  the available detail and describes what it could not attribute.
 
 The tool's philosophy is to leave no stone unturned as far as memory accounting
 goes, with the goal to be able to map every byte of RAM, ideally to the level of
@@ -43,8 +45,8 @@ should be answerable in a few keystrokes from the top-level view.
 Where is memory going?
 
 - Why is my RAM full? What does the whole of RAM consist of?
-- What has been slowly eating more and more memory over the past hour (while
-  the tool was left running)?
+- What has been slowly eating more and more memory, comparing what is there
+  after a rescan with what was there before?
 
 Processes, services and users:
 

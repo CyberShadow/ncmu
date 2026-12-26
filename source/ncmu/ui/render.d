@@ -1,11 +1,12 @@
 module ncmu.ui.render;
 
 import std.algorithm : clamp, max, min, any, count, filter, map, sort;
-import std.array : array;
+import std.array : array, replicate;
 import std.format : format;
 import std.exception : enforce;
 import std.string : join, startsWith;
 
+import ncmu.collect.collector : PhaseState, Progress, currentPhase;
 import ncmu.model.engine : Node, StepKind;
 import ncmu.model.model : Accounting, Bytes, DimensionId, HierarchyId, Model, Place, Role, displayText;
 import ncmu.model.palette;
@@ -115,8 +116,73 @@ private string[7] compactSplitLabels(const Model model, int width)
     return used <= budget ? compact : typeof(compact).init;
 }
 
+private void putProgressBar(ref CellBuffer screen, int x, int y, int width, double fraction,
+    Cell style)
+{
+    auto filled = cast(int) (fraction * width);
+    style.fg = ACCENT;
+    screen.put(x, y, filled, "━".replicate(filled), style);
+    style.fg = RULE;
+    screen.put(x + filled, y, width - filled, "─".replicate(width - filled), style);
+}
+
+/// Rounded down, so that 100% means a complete scan.
+private string percentText(double fraction)
+{
+    return format("%3d%%", cast(int) (fraction * 100));
+}
+
+/// The screen shown while the first scan runs.
+CellBuffer renderScan(const Progress scan, Geometry geometry)
+{
+    auto screen = CellBuffer(geometry.width, geometry.height);
+    int width = geometry.width;
+    if (geometry.tooSmall)
+    {
+        screen.put(0, 0, width, "Window too small");
+        return screen;
+    }
+
+    enum quit = "q Quit";
+    int quitX = width - displayWidth(quit) - 1;
+    screen.fill(0, 0, width, title);
+    screen.put(1, 0, quitX - 2, "ncmu  Scanning this system", title);
+    screen.put(quitX, 0, displayWidth(quit), quit, title);
+
+    auto barWidth = min(52, width - 12);
+    putProgressBar(screen, 3, 2, barWidth, scan.fraction, Cell.init);
+    screen.put(5 + barWidth, 2, 4, percentText(scan.fraction));
+
+    int labelWidth;
+    foreach (phase; scan.phases)
+        labelWidth = max(labelWidth, displayWidth(phase.label));
+    int y = 4;
+    int countX = 5 + labelWidth + 3;
+    foreach (phase; scan.phases)
+    {
+        immutable string[3] marks = ["  ", "▸ ", "✓ "];
+        auto style = phase.state == PhaseState.pending ? muted : Cell.init;
+        screen.put(3, y, 2, marks[phase.state], style);
+        screen.put(5, y, labelWidth, phase.label, style);
+        screen.put(countX, y, width - countX - 1, displayText(phase.count), style);
+        ++y;
+    }
+
+    ++y;
+    string[] lines;
+    foreach (limitation; scan.limitations)
+        lines ~= wrapText(displayText(limitation), width - 6);
+    auto room = geometry.height - y;
+    // Every limitation is in the provenance of the result, which help lists.
+    if (lines.length > room)
+        lines = lines[0 .. room - 1] ~ "More limitations: help lists them all after the scan.";
+    foreach (line; lines)
+        screen.put(3, y++, width - 6, line, muted);
+    return screen;
+}
+
 Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geometry, int helpOffset = -1,
-    string headline = null, bool canRescan = false)
+    string headline = null, const(Progress)* rescan = null, bool canRescan = false)
 {
     Frame frame;
     frame.buffer = CellBuffer(geometry.width, geometry.height);
@@ -148,6 +214,22 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
     auto mode = root.name ~ " · " ~ accountingLabels[state.accounting];
     auto lead = headline.length ? displayText(headline) ~ " · " : null;
     int titleWidth = width - 1;
+    if (rescan !is null)
+    {
+        enum barWidth = 10;
+        auto percentage = " " ~ percentText(rescan.fraction);
+        auto phase = currentPhase(rescan.phases);
+        auto label = phase is null ? null : " " ~ phase.label;
+        // The phase goes before any of the headline does.
+        auto keep = "ncmu  " ~ (headline.length ? displayText(headline) : mode);
+        if (1 + displayWidth(keep) + 2 + barWidth + displayWidth(percentage ~ label) + 1 > width)
+            label = null;
+        auto text = percentage ~ label;
+        int x = width - 1 - barWidth - displayWidth(text);
+        putProgressBar(screen, x, 0, barWidth, rescan.fraction, title);
+        screen.put(x + barWidth, 0, displayWidth(text), text, title);
+        titleWidth = x - 2;
+    }
     screen.put(1, 0, titleWidth, "ncmu  " ~ lead ~ mode ~ " · Snapshot " ~
         displayText(model.capturedAt), title);
     if (auto splitNode = state.splitTarget(rows))
@@ -583,7 +665,7 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
     }
 }
 
-int helpScrollLimit(int width, int height, ref ViewState state, const Model model, bool canRescan = false)
+int helpScrollLimit(int width, int height, ref ViewState state, const Model model, bool canRescan)
 {
     auto lines = state.cachedHelp(width, canRescan, () => helpLines(width, state, model, canRescan));
     return max(0, cast(int) lines.length - (height - 2));
@@ -611,6 +693,8 @@ private string[] helpLines(int width, ref const ViewState state, const Model mod
         "c    Cycle colouring dimension",
         "i    Toggle panel       Ctrl-L    Redraw       q    Quit at the top",
     ];
+    if (canRescan)
+        paragraphs ~= "r    Scan this system again, keeping the view";
     paragraphs ~= [
         "? / F1    Open help",
         "",
