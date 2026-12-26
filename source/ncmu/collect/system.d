@@ -12,6 +12,7 @@ import core.sys.posix.sys.mman : mmap, munmap, MAP_FAILED, MAP_PRIVATE,
 import core.sys.posix.sys.stat : fstat, stat_t;
 import core.sys.posix.unistd : close, read, readlink;
 import ncmu.collect.collector : WorkerJob;
+import ncmu.collect.objects : ObjectCounts;
 import std.algorithm : canFind, count, endsWith, map, max, min, sort, splitter, SwapStrategy, uniq;
 import std.array : array;
 import std.conv : to;
@@ -557,6 +558,20 @@ Counters parseMeminfo(string text)
         "Buffers", "Shmem", "Active(anon)", "Inactive(anon)", "SwapCached",
         "SwapTotal", "SwapFree", "Slab", "PageTables",
         "KernelStack", "Percpu", "VmallocUsed"]);
+}
+
+/// The system's counts of inodes and dentries, from the texts of
+/// /proc/sys/fs/inode-nr and /proc/sys/fs/dentry-state, whose first numbers
+/// they are.
+ObjectCounts parseObjectCounts(string inodeNr, string dentryState)
+{
+    static long first(string text)
+    {
+        auto fields = text.kernelFields(true);
+        enforce(fields.length > 1, "Malformed count of kernel objects");
+        return fields[0].to!long;
+    }
+    return ObjectCounts(first(inodeNr), first(dentryState));
 }
 
 struct ZoneInfo

@@ -330,6 +330,14 @@ unittest // Large machines are read; a sum that does not fit is reported.
     assertThrown(parseZoneRanges("", "2000-1000 : System RAM\n"));
 }
 
+unittest // The counts of inodes and dentries are the first numbers of their files.
+{
+    auto counts = parseObjectCounts("3000000\t1200\n", "2500000\t900000\t45\t0\t70000\t0\n");
+    assert(counts.inodes == 3_000_000 && counts.dentries == 2_500_000);
+    assertThrown(parseObjectCounts("", "1\t0\n"));
+    assertThrown(parseObjectCounts("1\t0\n", "many\t0\n"));
+}
+
 unittest // Why services are not told apart follows from the cgroup mounts and their counters.
 {
     enum other = "1 0 0:1 / /proc rw - proc proc rw\n",
