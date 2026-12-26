@@ -953,6 +953,27 @@ unittest // A failure at any position of any list.
         expect(model, model.folders[i].entries, entriesUnreadable, entriesChanged);
 }
 
+unittest // Assembly limitations and both failed walks reach saved provenance.
+{
+    import ncmu.collect.collector : Gap, ScanResult;
+    import ncmu.collect.full : finishFullResult;
+    import ncmu.model.model : MemoryModel = Model;
+
+    auto source = small();
+    source.filesystems[0].inodes.failAt = 0;
+    source.filesystems[0].roots.failAt = 0;
+    auto run = walk(source);
+    ScanResult result;
+    result.limitations = ["A source was unavailable."];
+    ScanResult assembled = { model: new MemoryModel, coverage: "Coverage summary",
+        limitations: ["A counter was reduced to zero."] };
+    finishFullResult(result, assembled, null, null, run.walked);
+    assert(result.gaps.canFind(Gap(inodesUnreadable, 1)));
+    assert(result.gaps.canFind(Gap(entriesUnreadable, 1)));
+    assert(result.model.provenance == ["A source was unavailable.", "A counter was reduced to zero.",
+        inodesUnreadable ~ ": 1", entriesUnreadable ~ ": 1", "Coverage summary"]);
+}
+
 unittest // A folder that is its own child ends at the depth limit.
 {
     Model model;
