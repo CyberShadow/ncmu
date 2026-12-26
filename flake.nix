@@ -14,6 +14,8 @@
           ./source ./dub.sdl ./dub-lock.json ./dub.selections.json
           ./tests/fixtures/model.json
           ./tests/checks.d
+          ./tests/replay.d
+          ./tests/sidecar.d
         ];
       };
       dubLock = ./dub-lock.json;
@@ -56,6 +58,17 @@
       installPhase = ''
         runHook preInstall
         install -Dm755 scripted-collector "$out/bin/scripted-collector"
+        runHook postInstall
+      '';
+    });
+    # Runs the full scan's reduction on a recorded snapshot; no package
+    # installs it.
+    replay = pkgs.buildDubPackage (build // {
+      pname = "ncmu-replay";
+      dubFlags = [ "--config=replay" ];
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 ncmu-replay "$out/bin/ncmu-replay"
         runHook postInstall
       '';
     });
@@ -119,6 +132,24 @@
         python ${./tests/pty_smoke.py} ${ncmu}/bin/ncmu model.json.gz
         python ${./tests}/pty_scan.py ${scripted}/bin/scripted-collector \
           ${./tests/fixtures/model.json} ${./source}
+        touch "$out"
+      '';
+      # A synthetic snapshot through the full scan's reduction and through
+      # build-model.py, compared row by row.
+      replay = pkgs.runCommand "ncmu-replay-check" { nativeBuildInputs = [ python ]; } ''
+        export PYTHONPATH=${./tools/memory-model}
+        # Mapped huge pages can only be compared at threshold 0.
+        python3 -B ${./tests/make_snapshot.py} snapshot
+        python3 -B ${./tests/make_snapshot.py} --no-mapped-huge collapsing
+        for run in "0 snapshot" "1048576 collapsing"; do
+          read -r threshold directory <<< "$run"
+          python3 -B ${./tools/memory-model}/build-model.py --threshold $threshold \
+            $directory reference.json.gz
+          ${replay}/bin/ncmu-replay --threshold=$threshold --refs=refs.jsonl $directory native.json.gz
+          python3 -B ${./tests/compare_models.py} reference.json.gz native.json.gz --refs refs.jsonl
+        done
+        python3 -B ${./tests}/replay_cases.py ${replay}/bin/ncmu-replay \
+          ${./tools/memory-model}/build-model.py
         touch "$out"
       '';
     };

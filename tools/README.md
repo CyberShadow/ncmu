@@ -9,7 +9,7 @@ The model builder reads the format-1 snapshots produced by
 `memory-snapshot/capture.py`. It derives the number of page-frame entries from
 the captured memory ranges and checks the length of each page-frame file.
 For buddy-free pages, the builder uses the captured cgroup. The native scan
-uses the same attribution as for a free page without a
+and native replay use the same attribution as for a free page without a
 cgroup, since the separate cgroup reading can reflect later reuse.
 
 Run from the repository root on the capture host. Capture and census need
