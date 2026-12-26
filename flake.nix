@@ -14,6 +14,7 @@
           ./source ./dub.sdl ./dub-lock.json ./dub.selections.json
           ./tests/fixtures/model.json
           ./tests/checks.d
+          ./tests/vm/kernel_probe.d
           ./tests/replay.d
           ./tests/sidecar.d
           ./tests/namebench.d
@@ -72,6 +73,16 @@
         runHook postInstall
       '';
     });
+    # What tests/vm/kernel-reader.nix runs; no package installs it.
+    kernelProbe = pkgs.buildDubPackage (build // {
+      pname = "ncmu-kernel-probe";
+      dubFlags = [ "--config=kernel-probe" ];
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 ncmu-kernel-probe "$out/bin/ncmu-kernel-probe"
+        runHook postInstall
+      '';
+    });
     # Runs the full scan's reduction on a recorded snapshot; no package
     # installs it.
     replay = pkgs.buildDubPackage (build // {
@@ -97,7 +108,7 @@
     python = pkgs.python3.withPackages (ps: [ ps.pyte ps.numpy ]);
   in {
     packages.${system}.default = ncmu;
-    legacyPackages.${system} = { inherit nameBench ncmu; };
+    legacyPackages.${system} = { inherit nameBench kernelProbe ncmu; };
     checks.${system} = {
       unittests = pkgs.buildDubPackage (build // {
         pname = "ncmu-unittests";

@@ -20,6 +20,13 @@ configuration "checks" {
     sourceFiles "tests/checks.d"
     excludedSourceFiles "source/*"
 }
+// Built the same way, for the VM test of ncmu.kernel.
+configuration "kernel-probe" {
+    targetName "ncmu-kernel-probe"
+    mainSourceFile "tests/vm/kernel_probe.d"
+    sourceFiles "tests/vm/kernel_probe.d"
+    excludedSourceFiles "source/ncmu/main.d"
+}
 // Feeds a recorded snapshot to the full scan's reduction, for comparison with
 // build-model.py.
 configuration "replay" {
