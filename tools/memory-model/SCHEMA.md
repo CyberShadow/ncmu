@@ -25,14 +25,16 @@ escapes in a single pass so `%25FF` means the literal text `%FF`.
   independently in both accountings. All byte counts are nonnegative
   integers. The location column determines the RAM and logical swap totals.
   The builder checks both against the snapshot budgets.
-- A factor covering all six dimensions can have a `reduced` array parallel
-  to `fair`: the bytes taken off each row because its source measured more
-  than the block has room for. A row's measured size is its size plus this
-  value. A row can be reduced to zero. `reduced` does not count towards any
-  total. See [page cache](#page-cache).
+- A factor covering all six dimensions, or exactly `type` and `file` in
+  either order, can have a `reduced` array parallel to `fair`: the bytes
+  taken off each row because its source measured more than the block has
+  room for. A row's measured size is its size plus this value. A row can be
+  reduced to zero. `reduced` is separate from the accounting totals.
+  The sum of all `reduced` values across the model is at most 2^63 - 1.
+  See [lowered rows](#lowered-rows) and [page cache](#page-cache).
 - `processes` is keyed by decimal PID. Records contain `program`, `comm`,
   `ppid`, `uid`, `unit`, `rss_bytes` and `swap_ref_bytes`. These counts
-  describe captured references.
+  describe captured references. Each reference column sums to at most 2^63 - 1.
 - `diagnostics` is opaque to the D loader. It holds the builder's
   `files`, `resident_vmas`, `groups` and other capture diagnostics.
 
@@ -103,17 +105,54 @@ compressed and on-device backing. The browser splits the root by Location
 first. Where that split ends, RAM continues by Type and Swap placements
 continue by Unit, the dimension measured jointly with the placement.
 
+The D reader limits gzip models to 256 MiB of decompressed JSON, 128
+levels of JSON nesting, 16 million retained JSON tokens, and 1 million
+object keys across currently open objects in skipped supporting data. The retained tokens use at most
+about 610 MiB before allocator overhead on x86-64. The reader also needs
+memory for the decompressed text, validation, and the model it builds.
+
 ## Lowered rows
 
-For each node the browser gathers the rows with a nonzero `reduced` that
-fall under the node's constraints. A split by File, and a split by Type
-below a top-level type, lists a `<changed while measuring>` row after the
-node's children if it has any. The row holds no bytes, is not one of the
-children and has no splits of its own. It is shown whenever its parent is
-open and is never counted in `+N more`. Its panel sums the reductions by
-File node. A row constrained by File, or by a Type below the top level,
-states in its panel how much its size was lowered, and its measured size.
-Other rows take their sizes from the page scan, which no reduction changes.
+For each node the browser gathers the rows with a nonzero `reduced` that it
+has. It has such a row if its constraints on the dimensions of the row's
+factor admit the row's values, and it has the block for that factor:
+
+- A node with bytes of the block has it if its part of the block is unclaimed
+  or claimed by that factor. A `<not attributed>` child of a split by another
+  dimension keeps the claim and with it the rows.
+- A node without bytes of the block has it if each of its constraints on a
+  dimension outside the row's factor admits every deciding row of the block's
+  factor for that dimension. The deciding rows are those that hold bytes, or,
+  in a block whose totals are zero, all rows of that factor. An empty
+  companion factor supplies no value for a constrained dimension.
+
+What such a row lowered depends on its factor. A row of a factor of all
+dimensions comes from the list of cached files, which sizes files and the
+types below a top-level type. A row of a `type` and `file` factor is of an
+object cache: the size of each type is the cache's own, whatever was taken off
+its rows, so only sizes by File were lowered. A node is constrained by File if
+a split by File led to it: it stands for a node below the File root, or it is
+the `<direct>` or `<not attributed>` child of such a split, also at the root.
+
+A split lists a `<changed while measuring>` row after the node's children if
+the node has rows that it shows:
+
+- A split by File shows all of them.
+- A split by Type below a top-level type shows those of factors of all
+  dimensions, and those of `type` and `file` factors only under a node
+  constrained by File.
+- Other splits show none.
+
+The row holds no bytes, is not one of the children and has no splits of its
+own. It is shown whenever its parent is open and is never counted in
+`+N more`. Its panel sums the reductions it shows by File node, the largest
+first and those of one size by path, and tells nodes of one name apart by their
+path within the filesystem. A row
+constrained by File states in its panel how much its size was lowered, and
+its measured size, from all the lowered rows it has. So does a row
+constrained by a Type below the top level, from those of factors of all
+dimensions. Other rows take their sizes from totals that no reduction
+changes.
 
 ## RAM budgets
 

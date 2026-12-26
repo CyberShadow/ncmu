@@ -378,8 +378,29 @@ def lowered_rows(binary, fixture):
             terminal.quit()
 
 
+def reduced_total_overflow(binary, fixture):
+    with gzip.open(fixture, "rt", encoding="utf-8") as source:
+        model = json.load(source)
+    for factor, amount in ((model["blocks"][0]["factors"][0], (1 << 63) - 2),
+                           (model["blocks"][1]["factors"][1], 2)):
+        factor["reduced"] = [0] * len(factor["fair"])
+        factor["reduced"][0] = amount
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "overflow.json.gz")
+        with gzip.open(path, "wt", encoding="utf-8") as output:
+            json.dump(model, output)
+        process = subprocess.run([binary, path], stdin=subprocess.DEVNULL, start_new_session=True,
+                                 capture_output=True, text=True, timeout=TIMEOUT)
+
+    assert process.returncode > 0, (process.returncode, process.stderr)
+    assert "$.blocks[1].factors[1].reduced[0]: model reduced total overflow" in process.stderr, process.stderr
+    assert "assert" not in process.stderr.lower(), process.stderr
+
+
 if __name__ == "__main__":
     binary, fixture = sys.argv[1:]
+    reduced_total_overflow(binary, fixture)
     navigation(binary, fixture)
     back_restores_cursor(binary, fixture)
     split_cycling(binary, fixture)

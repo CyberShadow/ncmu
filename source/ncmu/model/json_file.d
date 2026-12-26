@@ -1,37 +1,12 @@
 module ncmu.model.json_file;
 
 import std.array : appender;
-import std.conv : to;
-import std.datetime.date : DateTime;
 import std.exception : enforce;
-import std.regex : ctRegex, matchFirst;
 import std.stdio : File;
 import etc.c.zlib : inflate, inflateEnd, inflateInit2, z_stream, Z_BUF_ERROR,
     Z_NO_FLUSH, Z_OK, Z_STREAM_END;
 
-import ncmu.model.json_reader : Token, readText;
-
-package string captureTimestamp(Token token, string path, string errorMessage)
-{
-    auto timestamp = readText(token, path, "timestamp");
-    enum pattern = ctRegex!(`^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`);
-    foreach (ubyte byteValue; timestamp)
-        enforce(byteValue < 0x80, errorMessage);
-    auto match = timestamp.matchFirst(pattern);
-    enforce(!match.empty && match[0] == timestamp && match[1] != "0000",
-        errorMessage);
-    try
-    {
-        DateTime(match[1].to!int, match[2].to!int, match[3].to!int,
-            match[4].to!int, match[5].to!int, match[6].to!int);
-        enforce(match[6].to!int < 60, errorMessage);
-    }
-    catch (Exception error)
-    {
-        throw new Exception(errorMessage, error);
-    }
-    return timestamp;
-}
+private enum maxModelBytes = 256 * 1024 * 1024;
 
 package string readGzip(string path)
 {
@@ -57,11 +32,36 @@ package string readGzip(string path)
         auto status = inflate(&stream, Z_NO_FLUSH);
         enforce(status != Z_BUF_ERROR, "Incomplete gzip stream");
         enforce(status == Z_OK || status == Z_STREAM_END, "Invalid gzip stream");
-        output.put(outputBuffer[0 .. $ - stream.avail_out]);
+        auto produced = outputBuffer.length - stream.avail_out;
+        enforce(produced <= maxModelBytes - output.data.length,
+            "Decompressed model exceeds 256 MiB");
+        output.put(outputBuffer[0 .. produced]);
         if (status == Z_STREAM_END)
             break;
     }
     enforce(stream.avail_in == 0 && file.rawRead(inputBuffer[0 .. 1]).length == 0,
         "Trailing data after gzip member");
     return cast(string) output.data;
+}
+
+unittest
+{
+    import std.exception : collectExceptionMsg;
+    import std.file : remove, tempDir;
+    import std.path : buildPath;
+    import std.uuid : randomUUID;
+    import std.zlib : Compress, HeaderFormat;
+
+    auto path = buildPath(tempDir(), randomUUID().toString() ~ ".json.gz");
+    scope(exit) remove(path);
+    auto compressor = new Compress(HeaderFormat.gzip);
+    {
+        auto file = File(path, "wb");
+        auto chunk = new ubyte[1024 * 1024];
+        foreach (_; 0 .. maxModelBytes / chunk.length)
+            file.rawWrite(compressor.compress(chunk));
+        file.rawWrite(compressor.compress(chunk[0 .. 1]));
+        file.rawWrite(compressor.flush());
+    }
+    assert(collectExceptionMsg(readGzip(path)) == "Decompressed model exceeds 256 MiB");
 }

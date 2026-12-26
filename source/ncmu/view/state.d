@@ -46,7 +46,6 @@ struct ViewState
         int split;
     }
 
-    private const Model model;
     Accounting accounting;
     Engine engine;
     private string[] roots;
@@ -58,17 +57,109 @@ struct ViewState
     private HierarchyId[string] splits;
     private HierarchyId[7] buttons;
     private Expansion[ExpansionKey] expansions;
+    private string[] wrappedHelp;
+    private int helpWidth;
+    private bool helpCanRescan;
 
     int scroll;
     string message;
 
     this(const Model model)
     {
-        this.model = model;
-        foreach (i, ref hierarchy; model.hierarchies)
+        this(new Engine(model));
+    }
+
+    this(Engine engine)
+    {
+        foreach (i, ref hierarchy; engine.model.hierarchies)
             buttons[hierarchy.key[0] - '1'] = cast(HierarchyId) i;
         roots = [""];
-        engine = new Engine(model);
+        this.engine = engine;
+    }
+
+    void rebind(Engine next)
+    {
+        import std.algorithm : sort;
+
+        HierarchyId[string] previousSplits;
+        void remember(Node node)
+        {
+            for (; node !is null; node = node.parent)
+            {
+                if (node.key in previousSplits)
+                    break;
+                auto split = effectiveSplit(node);
+                if (split >= 0)
+                    previousSplits[node.key] = cast(HierarchyId) split;
+            }
+        }
+
+        auto selectedKey = selectionNodeKey;
+        auto selectedNode = engine.resolve(selectedKey);
+        bool pagingSelected = selection != selectedKey;
+        auto selectedSplit = pagingSelected ? effectiveSplit(selectedNode) : -1;
+        foreach (key; roots)
+            remember(engine.resolve(key));
+        remember(pagingSelected ? selectedNode : selectedNode.parent);
+        auto bound = context();
+        foreach (key, ref page; expansions)
+            if (key.accounting == accounting)
+            {
+                auto pageRoot = engine.resolve(key.root);
+                if (key.split == effectiveSplit(pageRoot))
+                    page.eachOpenRow(pageRoot, bound, &remember);
+            }
+
+        auto previous = engine;
+        next.setPalette(previous.palette.hierarchy);
+        engine = next;
+        wrappedHelp = null;
+        foreach (i, ref hierarchy; engine.model.hierarchies)
+            buttons[hierarchy.key[0] - '1'] = cast(HierarchyId) i;
+
+        string[] survivingRoots = [""];
+        foreach (key; roots[1 .. $])
+        {
+            auto surviving = engine.resolve(key).key;
+            if (surviving != survivingRoots[$ - 1])
+                survivingRoots ~= surviving;
+        }
+        roots = survivingRoots;
+
+        foreach (key; splits.keys)
+            if (engine.resolve(key).key != key)
+                splits.remove(key);
+        // A parent's restored split may already give its descendants the right default.
+        foreach (key; previousSplits.keys.sort!((a, b) => a.length < b.length))
+        {
+            auto node = engine.resolve(key);
+            auto split = previousSplits[key];
+            if (node.key == key && effectiveSplit(node) != split && !engine.exhausted(node, split))
+                splits[key] = split;
+        }
+        foreach (key; expansions.keys)
+        {
+            if (engine.resolve(key.root).key != key.root)
+                expansions.remove(key);
+            else
+                expansions[key].rebind(previous, engine, key.accounting);
+        }
+
+        auto survivingSelection = engine.resolve(selectedKey);
+        if (survivingSelection.key != selectedKey ||
+            (pagingSelected && effectiveSplit(survivingSelection) != selectedSplit))
+            selection = survivingSelection.key;
+    }
+
+    string[] cachedHelp(int width, bool canRescan, scope string[] delegate() wrap)
+    {
+        if (wrappedHelp is null || helpWidth != width || helpCanRescan != canRescan)
+        {
+            wrappedHelp = wrap();
+            helpWidth = width;
+            helpCanRescan = canRescan;
+        }
+        return wrappedHelp;
     }
 
     HierarchyId splitForKey(int key) const
@@ -87,7 +178,7 @@ struct ViewState
     {
         import std.algorithm : countUntil;
         auto next = (buttons[].countUntil(engine.palette.hierarchy) + 1) % buttons.length;
-        engine = new Engine(model, buttons[next]);
+        engine.setPalette(buttons[next]);
         message = null;
     }
 
@@ -111,42 +202,12 @@ struct ViewState
     {
         if (auto overrideSplit = overrideFor(node))
             return *overrideSplit;
-        auto inherited = inheritedSplit(node);
-        if (inherited >= 0 && !engine.exhausted(node, cast(HierarchyId) inherited))
-            return inherited;
-        if (inherited == HierarchyId.location)
-        {
-            auto next = afterLocation(node);
-            if (!engine.exhausted(node, next))
-                return next;
-        }
-
-        auto type = &model.hierarchies[HierarchyId.type];
-        for (auto ancestor = node.constraints[HierarchyId.type].node;; ancestor = type.parents[ancestor])
-        {
-            if (auto hints = ancestor in type.hints)
-            {
-                foreach (hint; *hints)
-                    if (!engine.exhausted(node, hint))
-                        return hint;
-                return -1;
-            }
-            if (ancestor == 0)
-                return -1;
-        }
-    }
-
-    // Where a Location split ends, RAM continues by Type and swapped data by
-    // Unit, which is measured jointly with the placement.
-    private HierarchyId afterLocation(const Node node) const
-    {
-        auto placement = node.constraints[HierarchyId.location].node;
-        return placement == 0 || placement == model.ram ? HierarchyId.type : HierarchyId.unit;
+        return engine.defaultSplit(node, inheritedSplit(node));
     }
 
     private bool followsLocation(const Node node, int split) const
     {
-        return node.constraints[HierarchyId.location].node != 0 && split == afterLocation(node);
+        return node.constraints[HierarchyId.location].node != 0 && split == engine.afterLocation(node);
     }
 
     LayoutContext context()
@@ -159,7 +220,7 @@ struct ViewState
         message = null;
         if (engine.exhausted(node, hierarchy))
         {
-            message = model.hierarchies[hierarchy].label ~ " is fully split here";
+            message = engine.model.hierarchies[hierarchy].label ~ " is fully split here";
             return false;
         }
         splits[node.key] = hierarchy;
@@ -246,13 +307,13 @@ struct ViewState
     Node splitTarget(Row[] rows) const { return rows[index].node; }
     bool atTop() const { return roots.length == 1; }
 
-    string breadcrumb(Node node)
+    string[] breadcrumbParts(Node node)
     {
         Node[] path;
         for (; node !is null; node = node.parent)
             path ~= node;
         path.reverse;
-        string text = path[0].name;
+        string[] text = [path[0].name];
         auto previous = HierarchyId.location;
         foreach (child; path[1 .. $])
         {
@@ -261,7 +322,7 @@ struct ViewState
             bool continued = hierarchy == previous ||
                 (previous == HierarchyId.location && followsLocation(child.parent, hierarchy));
             text ~= continued ? " › " :
-                " ›by " ~ lowerLabel(model.hierarchies[hierarchy].label) ~ "› ";
+                " ›by " ~ lowerLabel(engine.model.hierarchies[hierarchy].label) ~ "› ";
             text ~= child.name;
             previous = hierarchy;
         }
@@ -269,8 +330,14 @@ struct ViewState
         auto split = effectiveSplit(selected);
         if (selected.key == roots[$ - 1] && split >= 0 && split != previous &&
             !(previous == HierarchyId.location && followsLocation(selected, split)))
-            text ~= " ›by " ~ lowerLabel(model.hierarchies[split].label) ~ "›";
+            text ~= " ›by " ~ lowerLabel(engine.model.hierarchies[split].label) ~ "›";
         return text;
+    }
+
+    version (unittest) string breadcrumb(Node node)
+    {
+        import std.array : join;
+        return breadcrumbParts(node).join;
     }
 
     private string selectionNodeKey() const
@@ -429,6 +496,20 @@ struct ViewState
         scroll = 0;
         return true;
     }
+}
+
+unittest // Wrapped help is reused until the width or snapshot changes.
+{
+    auto view = TestView.fixture();
+    int calls;
+    string[] wrap() { return [++calls == 1 ? "first" : "updated"]; }
+    auto first = view.state.cachedHelp(100, false, &wrap);
+    assert(view.state.cachedHelp(100, false, &wrap) is first && calls == 1);
+    assert(view.state.cachedHelp(90, false, &wrap) == ["updated"] && calls == 2);
+    assert(view.state.cachedHelp(90, true, &wrap) == ["updated"] && calls == 3);
+    auto replacement = TestView.fixture();
+    view.state.rebind(Engine.prepareBrowser(replacement.state.engine.model));
+    assert(view.state.cachedHelp(90, true, &wrap) == ["updated"] && calls == 4);
 }
 
 version (unittest)
@@ -781,4 +862,625 @@ unittest // Isolating a row folds everything beside its ancestry and expands its
     view.state.isolate(view.state.root(), TestView.height);
     view.arrange();
     assert(view.rows.map!(row => row.key).array == initial.rows.map!(row => row.key).array);
+}
+
+version (unittest)
+{
+    private TestView documentsView()
+    {
+        auto view = TestView.fixture();
+        view.select("File data");
+        view.press(Navigate.enter);
+        view.select("/");
+        view.press(Navigate.enter);
+        view.select("documents");
+        view.press(Navigate.enter);
+        return view;
+    }
+
+    private Model rescanFixture()
+    {
+        import ncmu.model.json : parseModel;
+        import std.file : readText;
+
+        return parseModel(readText("tests/fixtures/model.json"));
+    }
+
+    private void swapFixtureFiles(Model model, string first, string second)
+    {
+        import ncmu.model.model : DimensionId;
+        import std.algorithm : countUntil, swap;
+
+        auto hierarchy = &model.hierarchies[HierarchyId.file];
+        auto a = cast(uint) hierarchy.names.countUntil(first);
+        auto b = cast(uint) hierarchy.names.countUntil(second);
+        assert(hierarchy.parents[a] == hierarchy.parents[b] && hierarchy.terminal[a] && hierarchy.terminal[b]);
+        swap(hierarchy.names[a], hierarchy.names[b]);
+        swap(hierarchy.roles[a], hierarchy.roles[b]);
+        swap(hierarchy.prunedCounts[a], hierarchy.prunedCounts[b]);
+        foreach (ref block; model.blocks)
+            foreach (ref factor; block.factors)
+                foreach (ref value; factor.columns[DimensionId.file])
+                    value = value == a ? b : value == b ? a : value;
+        hierarchy.prepare();
+    }
+
+    private void renameFixtureFile(Model model, string oldName, string newName)
+    {
+        import std.algorithm : countUntil;
+
+        auto hierarchy = &model.hierarchies[HierarchyId.file];
+        hierarchy.names[hierarchy.names.countUntil(oldName)] = newName;
+    }
+}
+
+unittest // An unchanged model preserves the complete paged layout, selection and scroll.
+{
+    import std.typecons : tuple;
+
+    auto view = documentsView();
+    view.press(Navigate.last);
+    assert(view.rows[view.state.selected].node is null);
+    view.press(Navigate.enter);
+    view.press(Navigate.last);
+    assert(view.state.scroll > 0 && view.rows[view.state.selected].node is null);
+
+    // Compare each row including its byte span, composition, marker and paging state.
+    auto snapshot(Row row)
+    {
+        auto identity = tuple(row.key, row.name, row.parent is null ? "" : row.parent.key);
+        row.node = row.parent = null;
+        return tuple(identity, row);
+    }
+
+    auto oldRows = view.rows;
+    auto oldIndex = view.state.selected;
+    auto oldScroll = view.state.scroll;
+    view.state.rebind(Engine.prepareBrowser(rescanFixture()));
+    view.arrange();
+    assert(view.state.selected == oldIndex && view.state.scroll == oldScroll);
+    assert(view.rows.length == oldRows.length);
+    foreach (i, row; view.rows)
+        assert(snapshot(row) == snapshot(oldRows[i]), row.name);
+}
+
+unittest // Shuffled file IDs preserve the view stack, selection, split, accounting, colour and scroll.
+{
+    auto view = documentsView();
+    view.state.toggleAccounting();
+    view.state.cycleColour();
+    view.split(view.state.root(), HierarchyId.file);
+    view.press(Navigate.last);
+    view.press(Navigate.enter);
+    view.press(Navigate.down);
+    auto selected = view.selected;
+    assert(view.state.scroll > 0);
+    auto scroll = view.state.scroll;
+    auto colour = view.state.engine.palette.hierarchy;
+    assert(colour != TestView.fixture().state.engine.palette.hierarchy);
+    auto replacement = rescanFixture();
+    swapFixtureFiles(replacement, selected.name, "document-299");
+
+    view.state.rebind(Engine.prepareBrowser(replacement));
+    view.arrange();
+    assert(view.state.root().name == "documents" && view.selected.key == selected.key);
+    assert(view.selected.step.node != selected.step.node);
+    assert(view.state.scroll == scroll);
+    assert(view.state.accounting == Accounting.represented);
+    assert(view.state.engine.palette.hierarchy == colour);
+    assert(view.state.isActiveOverride(view.state.root()));
+    assert(view.state.effectiveSplit(view.state.root()) == HierarchyId.file);
+
+    view.press(Navigate.back);
+    assert(view.state.root().name == "/" && view.selected.name == "documents");
+    view.press(Navigate.back);
+    assert(view.state.root().name == "File data" && view.selected.name == "/");
+}
+
+unittest // A pruned file keeps selection after its count changes and a neighboring branch stays folded.
+{
+    import std.algorithm : countUntil;
+
+    auto view = TestView.fixture();
+    view.select("File data");
+    view.press(Navigate.enter);
+    view.select("/");
+    view.press(Navigate.enter);
+    auto docs = view.select("documents");
+    if (view.rows[view.state.selected].marker == Marker.collapsed)
+        view.press(Navigate.right);
+    assert(view.rows[view.state.selected].marker == Marker.expanded);
+    view.press(Navigate.toggle);
+    assert(view.rows[view.state.selected].marker == Marker.collapsed);
+    view.select("small");
+    if (view.rows[view.state.selected].marker == Marker.collapsed)
+        view.press(Navigate.right);
+    auto key = view.select("<1 smaller files>").key;
+
+    auto replacement = rescanFixture();
+    auto hierarchy = &replacement.hierarchies[HierarchyId.file];
+    auto pruned = hierarchy.names.countUntil("<1 smaller files>");
+    hierarchy.prunedCounts[pruned] = 37;
+    renameFixtureFile(replacement, "<1 smaller files>", "<37 smaller files>");
+    view.state.rebind(Engine.prepareBrowser(replacement));
+    view.arrange();
+    assert(view.state.root().name == "/" && view.selected.key == key);
+    assert(view.selected.name == "<37 smaller files>" && view.selected.prunedCount == 37);
+    assert(view.rows.find!(row => row.key == docs.key)[0].marker == Marker.collapsed);
+}
+
+unittest // A vanished selection and then a vanished view root fall back to their own ancestors.
+{
+    auto view = documentsView();
+    view.press(Navigate.back);
+    assert(view.state.root().name == "/" && view.selected.name == "documents");
+    if (view.rows[view.state.selected].marker == Marker.collapsed)
+        view.press(Navigate.right);
+    auto selected = view.select("document-000");
+    auto replacement = rescanFixture();
+    renameFixtureFile(replacement, selected.name, "replacement");
+
+    view.state.rebind(Engine.prepareBrowser(replacement));
+    view.arrange();
+    assert(view.state.root().name == "/" && view.selected.name == "documents");
+    view.press(Navigate.enter);
+    view.split(view.state.root(), HierarchyId.file);
+    assert(view.state.isActiveOverride(view.state.root()));
+
+    replacement = rescanFixture();
+    renameFixtureFile(replacement, "documents", "replacement directory");
+    view.state.rebind(Engine.prepareBrowser(replacement));
+    view.arrange();
+    assert(view.state.root().name == "/" && view.selected is view.state.root());
+    view.state.rebind(Engine.prepareBrowser(rescanFixture()));
+    view.arrange();
+    auto returned = view.select("documents");
+    assert(!view.state.isActiveOverride(returned));
+    view.press(Navigate.back);
+    assert(view.state.root().name == "File data" && view.selected.name == "/");
+}
+
+version (unittest)
+{
+    private Model rescanAttribution(bool namedFile, bool namedUnits = true)
+    {
+        import ncmu.model.build : ModelBuilder;
+        import ncmu.model.model : DimensionId, hierarchyCount;
+        import std.conv : to;
+
+        auto builder = new ModelBuilder("2024-01-02T03:04:05Z");
+        foreach (i; 0 .. hierarchyCount)
+        {
+            auto hierarchy = cast(HierarchyId) i;
+            builder.setHierarchy(hierarchy, hierarchy.to!string, (i + 1).to!string, "<direct>",
+                hierarchy == HierarchyId.process || hierarchy == HierarchyId.program);
+        }
+
+        auto ram = builder.internNode(HierarchyId.location, 0, "RAM");
+        auto category = builder.internNode(HierarchyId.type, 0, "category");
+        auto a = builder.internNode(HierarchyId.unit, 0, "unit-a");
+        auto z = builder.internNode(HierarchyId.unit, 0, "unit-z");
+        auto file = builder.internNode(HierarchyId.file, 0, "file");
+        builder.setHints(category, [HierarchyId.file, HierarchyId.unit]);
+        foreach (hierarchy; [HierarchyId.process, HierarchyId.program])
+            builder.addLeafValue(hierarchy, builder.internNode(hierarchy, 0, "outside", Role.outside));
+
+        auto block = builder.addBlock("synthetic", [12, 12]);
+        auto factor = builder.addFactor(block, [DimensionId.type, DimensionId.location,
+            DimensionId.unit, DimensionId.process, DimensionId.file, DimensionId.state]);
+        builder.addRow(block, factor, [category, ram, namedUnits ? a : 0, 0, 0, 0], [8, 8]);
+        builder.addRow(block, factor, [category, ram, namedUnits ? z : 0, 0, namedFile ? file : 0, 0], [4, 4]);
+        return builder.finish();
+    }
+
+    private Model rescanWithFileDataSubtype()
+    {
+        import ncmu.model.model : DimensionId;
+        import std.algorithm : countUntil;
+
+        auto model = rescanFixture();
+        auto type = &model.hierarchies[HierarchyId.type];
+        auto fileData = cast(uint) type.names.countUntil("File data");
+        auto subtype = cast(uint) type.names.length;
+        type.parents ~= fileData;
+        type.names ~= "New file subtype";
+        type.roles ~= Role.ordinary;
+        type.prunedCounts ~= 0;
+        type.prepare();
+
+        foreach (ref block; model.blocks)
+            foreach (ref factor; block.factors)
+            {
+                auto row = factor.columns[DimensionId.type].countUntil(fileData);
+                if (row >= 0)
+                {
+                    factor.columns[DimensionId.type][row] = subtype;
+                    return model;
+                }
+            }
+        assert(0, "Fixture has no File data row");
+    }
+}
+
+unittest // Newly available File attribution does not replace Unit along the selected path.
+{
+    auto view = TestView(ViewState(rescanAttribution(false)));
+    view.arrange();
+    auto unit = view.select("unit-a");
+    assert(view.state.engine.exhausted(unit.parent, HierarchyId.file));
+    assert(view.state.effectiveSplit(unit.parent) == HierarchyId.unit);
+
+    auto unchanged = view.state.engine.model;
+    view.state.rebind(Engine.prepareBrowser(unchanged));
+    view.arrange();
+    assert(view.state.splits.length == 0);
+    assert(view.selected.key == unit.key);
+
+    auto replacement = rescanAttribution(true);
+    foreach (_; 0 .. 3)
+    {
+        view.state.rebind(Engine.prepareBrowser(replacement));
+        view.arrange();
+        assert(view.selected.key == unit.key);
+        assert(!view.state.engine.exhausted(view.selected.parent, HierarchyId.file));
+        assert(view.state.effectiveSplit(view.selected.parent) == HierarchyId.unit);
+        assert(view.state.splits.length == 1);
+    }
+}
+
+unittest // The earlier split cannot keep a selection whose Unit rows have disappeared.
+{
+    auto view = TestView(ViewState(rescanAttribution(false)));
+    view.arrange();
+    auto category = view.select("unit-a").parent;
+
+    view.state.rebind(Engine.prepareBrowser(rescanAttribution(true, false)));
+    view.arrange();
+    assert(view.selected.key == category.key);
+    assert(view.state.engine.exhausted(view.selected, HierarchyId.unit));
+    assert(view.state.effectiveSplit(view.selected) == HierarchyId.file);
+    assert(view.state.splits.length == 0);
+}
+
+unittest // A focused File data page keeps its File child when a Type child is added.
+{
+    auto view = TestView.fixture();
+    auto data = view.select("File data");
+    assert(view.state.engine.exhausted(data, HierarchyId.type));
+    view.press(Navigate.enter);
+    auto mount = view.select("/");
+
+    view.state.rebind(Engine.prepareBrowser(rescanWithFileDataSubtype()));
+    view.arrange();
+    assert(view.state.root().key == data.key);
+    assert(!view.state.engine.exhausted(view.state.root(), HierarchyId.type));
+    assert(view.state.effectiveSplit(view.state.root()) == HierarchyId.file);
+    assert(view.selected.key == mount.key);
+}
+
+unittest // Back returns to the retained File data page after a Type child is added.
+{
+    auto view = TestView.fixture();
+    auto data = view.select("File data");
+    view.press(Navigate.enter);
+    auto mount = view.select("/");
+    view.press(Navigate.enter);
+    assert(view.state.root() is mount);
+
+    view.state.rebind(Engine.prepareBrowser(rescanWithFileDataSubtype()));
+    view.arrange();
+    assert(view.state.root().key == mount.key);
+    view.press(Navigate.back);
+    assert(view.state.root().key == data.key);
+    assert(view.selected.key == mount.key);
+}
+
+unittest // An open row outside the selected path keeps its children when its default changes.
+{
+    auto view = TestView(ViewState(rescanAttribution(false)));
+    view.arrange();
+    auto unit = view.select("unit-a");
+    view.press(Navigate.first);
+    auto selected = view.selected.key;
+
+    view.state.rebind(Engine.prepareBrowser(rescanAttribution(true)));
+    view.arrange();
+    assert(view.selected.key == selected);
+    assert(view.select("unit-a").key == unit.key);
+}
+
+unittest // A page open only in the other accounting does not force its split.
+{
+    auto view = TestView(ViewState(rescanAttribution(false)));
+    view.state.toggleAccounting();
+    view.arrange();
+    auto category = view.select("unit-a").parent;
+    view.press(Navigate.first);
+    view.state.toggleAccounting();
+    view.arrange();
+    view.select("category");
+    assert(view.rows[view.state.selected].marker == Marker.expanded);
+    view.press(Navigate.toggle);
+    assert(view.rows[view.state.selected].marker == Marker.collapsed);
+    view.press(Navigate.first);
+
+    view.state.rebind(Engine.prepareBrowser(rescanAttribution(true)));
+    view.arrange();
+    assert(view.state.effectiveSplit(view.state.engine.resolve(category.key)) == HierarchyId.file);
+    assert(view.state.splits.length == 0);
+}
+
+unittest // Changing only the default preserves the scrolled File layout and selection.
+{
+    import std.algorithm : map;
+    import std.array : array;
+
+    auto view = TestView.fixture();
+    view.select("File data");
+    view.press(Navigate.enter);
+    view.select("/");
+    view.press(Navigate.right);
+    auto documents = view.select("documents");
+    view.press(Navigate.right);
+    auto more = view.rows.find!(row => row.node is null && row.parent is documents);
+    assert(more.length);
+    view.select(more[0].name);
+    view.press(Navigate.enter);
+    view.press(Navigate.last);
+    auto oldKey = view.rows[view.state.selected].key;
+    auto oldScroll = view.state.scroll;
+    assert(oldScroll > 0);
+    auto oldKeys = view.rows.map!(row => row.key).array;
+
+    view.state.rebind(Engine.prepareBrowser(rescanWithFileDataSubtype()));
+    view.arrange();
+    assert(view.rows[view.state.selected].key == oldKey);
+    assert(view.state.scroll == oldScroll);
+    assert(view.rows.map!(row => row.key).array == oldKeys);
+}
+
+unittest // A page cached under an inactive root split does not pin its open rows.
+{
+    auto view = TestView(ViewState(rescanAttribution(false)));
+    view.arrange();
+    auto category = view.select("unit-a").parent;
+    auto active = view.state.expansionKey;
+    assert(active.split != HierarchyId.unit);
+    auto inactive = ViewState.ExpansionKey(active.accounting, active.root, HierarchyId.unit);
+    view.state.expansions.require(inactive, Expansion.init).adopt(view.state.expansions[active]);
+
+    view.select("category");
+    view.press(Navigate.toggle);
+    assert(view.rows[view.state.selected].marker == Marker.collapsed);
+    view.press(Navigate.first);
+
+    view.state.rebind(Engine.prepareBrowser(rescanAttribution(true)));
+    view.arrange();
+    assert(view.state.effectiveSplit(view.state.engine.resolve(category.key)) == HierarchyId.file);
+    assert(view.state.splits.length == 0);
+}
+
+version (unittest)
+{
+    private Model rescanPagedCategory(uint names, bool namedFiles = true)
+    {
+        import ncmu.model.build : ModelBuilder;
+        import ncmu.model.model : DimensionId, hierarchyCount;
+        import std.conv : to;
+
+        auto builder = new ModelBuilder("2024-01-02T03:04:05Z");
+        foreach (i; 0 .. hierarchyCount)
+        {
+            auto hierarchy = cast(HierarchyId) i;
+            builder.setHierarchy(hierarchy, hierarchy.to!string, (i + 1).to!string, "<direct>",
+                hierarchy == HierarchyId.process || hierarchy == HierarchyId.program);
+        }
+
+        auto ram = builder.internNode(HierarchyId.location, 0, "RAM");
+        auto category = builder.internNode(HierarchyId.type, 0, "category");
+        builder.setHints(category, [HierarchyId.file, HierarchyId.unit]);
+        foreach (hierarchy; [HierarchyId.process, HierarchyId.program])
+            builder.addLeafValue(hierarchy, builder.internNode(hierarchy, 0, "outside", Role.outside));
+
+        // Give added names fewer bytes so they sort after the existing page.
+        enum firstBytes = TestView.height + 2;
+        auto total = cast(ulong) names * (2 * firstBytes - names + 1) / 2;
+        auto block = builder.addBlock("synthetic", [total, total]);
+        auto factor = builder.addFactor(block, [DimensionId.type, DimensionId.location,
+            DimensionId.unit, DimensionId.process, DimensionId.file, DimensionId.state]);
+        foreach (i; 0 .. names)
+        {
+            auto unit = builder.internNode(HierarchyId.unit, 0, "unit-" ~ i.to!string);
+            auto file = namedFiles ? builder.internNode(HierarchyId.file, 0, "file-" ~ i.to!string) : 0;
+            auto bytes = firstBytes - i;
+            builder.addRow(block, factor, [category, ram, unit, 0, file, 0], [bytes, bytes]);
+        }
+        return builder.finish();
+    }
+
+    private TestView selectedFilePage()
+    {
+        auto view = TestView(ViewState(rescanPagedCategory(TestView.height + 1)));
+        view.arrange();
+        auto category = view.select("category");
+        view.press(Navigate.enter);
+        view.press(Navigate.last);
+        auto more = view.rows[view.state.selected];
+        assert(more.node is null && more.parent is category);
+        assert(view.state.effectiveSplit(category) == HierarchyId.file);
+        return view;
+    }
+}
+
+unittest // An exhausted File paging row falls back to its category even when Unit also has a paging row.
+{
+    auto view = selectedFilePage();
+    auto oldMore = view.rows[view.state.selected];
+
+    view.state.rebind(Engine.prepareBrowser(rescanPagedCategory(TestView.height + 1, false)));
+    view.arrange();
+
+    auto category = view.state.root();
+    assert(view.state.engine.exhausted(category, HierarchyId.file));
+    assert(view.state.effectiveSplit(category) == HierarchyId.unit);
+    assert(view.rows.canFind!(row => row.node is null && row.key == oldMore.key));
+    assert(view.selected is category);
+}
+
+unittest // A File paging row stays selected when the number of hidden names changes.
+{
+    auto view = selectedFilePage();
+    auto oldMore = view.rows[view.state.selected];
+
+    view.state.rebind(Engine.prepareBrowser(rescanPagedCategory(TestView.height + 2)));
+    view.arrange();
+
+    auto more = view.rows[view.state.selected];
+    assert(more.node is null && more.key == oldMore.key);
+    assert(view.state.effectiveSplit(more.parent) == HierarchyId.file);
+    assert(more.hiddenCount == oldMore.hiddenCount + 1);
+}
+
+unittest // Cycling colours keeps the open view and matches a fresh engine for every palette.
+{
+    import std.algorithm : countUntil, find;
+    import std.typecons : tuple;
+
+    auto model = rescanPagedCategory(TestView.height + 1);
+    TestView openView(HierarchyId colour, Accounting accounting)
+    {
+        auto view = TestView(ViewState(model));
+        view.state.engine = new Engine(model, colour);
+        if (accounting == Accounting.represented)
+            view.state.toggleAccounting();
+        view.arrange();
+        view.split(view.select("category"), HierarchyId.unit);
+        view.press(Navigate.enter);
+        assert(view.rows[view.state.selected].marker == Marker.expanded);
+        return view;
+    }
+
+    auto snapshot(Row row)
+    {
+        auto keys = tuple(row.key, row.name, row.parent is null ? "" : row.parent.key);
+        row.node = row.parent = null;
+        return tuple(keys, row);
+    }
+
+    foreach (accounting; [Accounting.fair, Accounting.represented])
+    {
+        auto cached = openView(HierarchyId.type, accounting);
+        auto engine = cached.state.engine;
+        auto root = cached.state.root();
+        auto selected = cached.selected;
+        auto initialRows = cached.rows;
+        auto initialMore = initialRows.find!(row => row.hiddenCount != 0);
+        assert(initialMore.length, "The view must have a paging row");
+        auto initialComposition = initialMore[0].comp.dup;
+        bool pagingColourChanged;
+        auto initialIndex = cached.state.selected;
+        auto initialScroll = cached.state.scroll;
+        auto buttons = cached.state.buttons;
+        auto first = buttons[].countUntil(HierarchyId.type);
+
+        foreach (step; 1 .. 2 * buttons.length + 1)
+        {
+            auto colour = buttons[(first + step) % buttons.length];
+            auto fresh = openView(colour, accounting);
+            cached.state.cycleColour();
+            cached.arrange();
+
+            assert(cached.state.engine is engine);
+            assert(cached.state.engine.palette.hierarchy == colour);
+            assert(cached.state.root() is root);
+            assert(root.bytes == fresh.state.root().bytes);
+            assert(engine.composition(root, accounting) ==
+                fresh.state.engine.composition(fresh.state.root(), accounting));
+            assert(cached.selected is selected && cached.selected.key == fresh.selected.key);
+            assert(cached.state.selected == initialIndex && initialIndex == fresh.state.selected);
+            assert(cached.state.scroll == initialScroll && initialScroll == fresh.state.scroll);
+            assert(cached.state.effectiveSplit(selected) == HierarchyId.unit);
+            assert(cached.rows.length == initialRows.length && cached.rows.length == fresh.rows.length);
+            foreach (i, row; cached.rows)
+            {
+                assert(row.node is initialRows[i].node && row.parent is initialRows[i].parent, row.name);
+                assert(row.marker == initialRows[i].marker, row.name);
+                assert(snapshot(row) == snapshot(fresh.rows[i]), row.name);
+                if (row.hiddenCount)
+                    pagingColourChanged |= row.comp != initialComposition;
+            }
+        }
+        assert(pagingColourChanged, "The paging row must change colour");
+    }
+}
+
+unittest // A prepared replacement matches the same open view built fresh in every palette.
+{
+    import std.typecons : tuple;
+
+    auto original = rescanFixture();
+    auto replacement = rescanFixture();
+    foreach (ref block; replacement.blocks)
+    {
+        foreach (ref size; block.totals)
+            size *= 2;
+        foreach (ref factor; block.factors)
+        {
+            foreach (ref size; factor.fair)
+                size *= 2;
+            foreach (ref size; factor.represented)
+                size *= 2;
+            foreach (ref size; factor.reduced)
+                size *= 2;
+        }
+    }
+
+    TestView openView(Engine engine, Accounting accounting)
+    {
+        auto view = TestView(ViewState(engine));
+        if (accounting == Accounting.represented)
+            view.state.toggleAccounting();
+        view.arrange();
+        auto cachedFiles = view.select("Cached files");
+        assert(view.state.effectiveSplit(cachedFiles) != HierarchyId.unit);
+        view.split(cachedFiles, HierarchyId.unit);
+        assert(view.rows[view.state.selected].marker == Marker.expanded);
+        view.press(Navigate.down);
+        assert(view.selected.parent is cachedFiles);
+        return view;
+    }
+
+    auto snapshot(Row row)
+    {
+        auto identity = tuple(row.key, row.name, row.parent is null ? "" : row.parent.key);
+        row.node = row.parent = null;
+        return tuple(identity, row);
+    }
+
+    foreach (accounting; [Accounting.fair, Accounting.represented])
+        foreach (colour; TestView(ViewState(original)).state.buttons)
+        {
+            auto view = openView(new Engine(original, colour), accounting);
+            auto fresh = openView(new Engine(replacement, colour), accounting);
+            auto oldBytes = view.state.root().bytes;
+            auto prepared = Engine.prepareBrowser(replacement);
+
+            view.state.rebind(prepared);
+            view.arrange();
+
+            assert(view.state.engine is prepared);
+            assert(view.state.engine.palette.hierarchy == colour);
+            assert(view.state.accounting == accounting);
+            auto root = view.state.root();
+            auto freshRoot = fresh.state.root();
+            assert(root.bytes != oldBytes && root.bytes == freshRoot.bytes);
+            assert(prepared.composition(root, accounting) ==
+                fresh.state.engine.composition(freshRoot, accounting));
+            assert(view.selected.key == fresh.selected.key);
+            assert(view.state.selected == fresh.state.selected && view.state.scroll == fresh.state.scroll);
+            assert(view.state.effectiveSplit(view.selected.parent) == HierarchyId.unit);
+            assert(view.rows.length == fresh.rows.length);
+            foreach (i, row; view.rows)
+                assert(snapshot(row) == snapshot(fresh.rows[i]), row.name);
+        }
 }

@@ -1,11 +1,11 @@
 module ncmu.model.json;
 
-import ncmu.model.json_file : captureTimestamp, readGzip;
+import ncmu.model.json_file : readGzip;
 import ncmu.model.json_reader : JsonReader, Kind, Token, memberPath, readInteger, readText;
 import ncmu.model.model;
 import std.conv : to;
 import std.exception : enforce;
-import std.string : lastIndexOf;
+import ncmu.model.validate;
 
 Model loadModel(string path)
 {
@@ -22,6 +22,7 @@ private struct Loader
 {
     const(Token)[] tokens;
     Model model;
+    long reducedTotal;
 
     private struct Items
     {
@@ -65,29 +66,17 @@ private struct Loader
         return selected;
     }
 
-    static string at(string path, size_t index) { return path ~ "[" ~ index.to!string ~ "]"; }
     bool isNull(size_t i) { return tokens[i].kind == Kind.literal && tokens[i].text == "null"; }
     string str(size_t i, lazy string path) { return readText(tokens[i], path, "string"); }
 
-    long number(size_t i, lazy string path, long minimum = 0, long maximum = long.max)
+    long integer(size_t i, lazy string path)
     {
-        auto result = readInteger(tokens[i], path, "integer");
-        enforce(result >= minimum && result <= maximum, path ~ ": integer out of range");
-        return result;
+        return readInteger(tokens[i], path, "integer");
     }
 
-    ulong decimal(string value, lazy string path, ulong maximum = ulong.max)
+    long amount(size_t i, lazy string path)
     {
-        ulong result;
-        enforce(value.length && (value.length == 1 || value[0] != '0'), path ~ ": expected decimal key");
-        foreach (c; value)
-        {
-            enforce(c >= '0' && c <= '9' && result <= (ulong.max - (c - '0')) / 10,
-                path ~ ": expected decimal key");
-            result = result * 10 + c - '0';
-        }
-        enforce(result <= maximum, path ~ ": key out of range");
-        return result;
+        return checkSize(integer(i, path), path);
     }
 
     E id(E)(size_t i, lazy string path)
@@ -104,8 +93,9 @@ private struct Loader
     {
         auto fields = select!(["schema_version", "captured_at", "provenance", "dimensions",
             "blocks", "processes", "diagnostics"], 6)(0, "$");
-        number(fields[0], "$.schema_version", 3, 3);
-        model.capturedAt = captureTimestamp(tokens[fields[1]], "$.captured_at", "$.captured_at: invalid timestamp");
+        enforce(integer(fields[0], "$.schema_version") == 3, "$.schema_version: integer out of range");
+        model.capturedAt = readText(tokens[fields[1]], "$.captured_at", "timestamp");
+        checkTimestamp(model.capturedAt);
         foreach (i, token; items(fields[2], Kind.array, "$.provenance"))
             model.provenance ~= str(token, at("$.provenance", i));
         readProcesses(fields[5]);
@@ -131,7 +121,7 @@ private struct Loader
             enforce(count == expected.length, group ~ ": missing hierarchy");
             model.dimensions[dim] = Dimension(str(d[1], memberPath(path, "label")), expected);
             if (dim == DimensionId.process)
-                checkPidMapping(group);
+                checkPidMapping(model, group);
         }
         foreach (present; seen)
             enforce(present, "$.dimensions: missing dimension");
@@ -141,11 +131,7 @@ private struct Loader
         {
             auto path = at("$.blocks", i);
             auto block = readBlock(token, path);
-            foreach (a; 0 .. totals.length)
-            {
-                enforce(block.totals[a] <= long.max - totals[a], memberPath(path, "totals") ~ ": model total overflow");
-                totals[a] += block.totals[a];
-            }
+            addBlockTotals(totals, block.totals, memberPath(path, "totals"));
             model.blocks ~= block;
         }
         return model;
@@ -153,11 +139,12 @@ private struct Loader
 
     void readProcesses(size_t index)
     {
+        long rss, swap;
         foreach (_, token; items(index, Kind.object, "$.processes"))
         {
             auto path = memberPath("$.processes", tokens[token].key);
             auto pid = decimal(tokens[token].key, path);
-            enforce(pid != 0 && pid !in model.processes, path ~ ": invalid or duplicate PID");
+            checkProcessPid(model, pid, path);
             auto f = select!(["program", "comm", "ppid", "uid", "unit", "rss_bytes",
                 "swap_ref_bytes"], 7)(token, path);
             Process process;
@@ -168,8 +155,14 @@ private struct Loader
             if (process.hasUid)
                 process.uid = readInteger!ulong(tokens[f[3]], memberPath(path, "uid"), "integer");
             process.unit = str(f[4], memberPath(path, "unit"));
-            process.rssBytes = number(f[5], memberPath(path, "rss_bytes"));
-            process.swapRefBytes = number(f[6], memberPath(path, "swap_ref_bytes"));
+            auto rssPath() { return memberPath(path, "rss_bytes"); }
+            auto swapPath() { return memberPath(path, "swap_ref_bytes"); }
+            process.rssBytes = amount(f[5], rssPath);
+            process.swapRefBytes = amount(f[6], swapPath);
+            enforce(process.rssBytes <= long.max - rss, rssPath ~ ": process RSS total overflow");
+            enforce(process.swapRefBytes <= long.max - swap, swapPath ~ ": process swap reference total overflow");
+            rss += process.rssBytes;
+            swap += process.swapRefBytes;
             model.processes[pid] = process;
         }
     }
@@ -186,31 +179,25 @@ private struct Loader
         h.label = str(f[1], memberPath(path, "label"));
         auto keyPath = memberPath(path, "key");
         h.key = str(f[2], keyPath);
-        enforce(h.key.length == 1 && h.key[0] >= '1' && h.key[0] <= '7',
-            keyPath ~ ": expected a split key from 1 to 7");
-        auto keyIndex = h.key[0] - '1';
-        enforce(!usedSplitKeys[keyIndex], keyPath ~ ": duplicate split key");
-        usedSplitKeys[keyIndex] = true;
+        checkSplitKey(h.key, usedSplitKeys, keyPath);
         h.directLabel = str(f[3], memberPath(path, "direct_label"));
 
         foreach (i, entry; items(f[4], Kind.array, memberPath(path, "parent")))
         {
-            auto parent = number(entry, at(memberPath(path, "parent"), i), i ? 0 : -1,
-                cast(long) i - 1);
+            auto where = at(memberPath(path, "parent"), i);
+            auto parent = readInteger(tokens[entry], where, "integer");
+            checkParent(parent, i, where);
             h.parents ~= cast(uint) parent;
         }
-        bool[string][uint] names;
+        Siblings names;
         foreach (i, entry; items(f[5], Kind.array, memberPath(path, "name")))
         {
             auto name = str(entry, at(memberPath(path, "name"), i));
             enforce(i < h.parents.length, at(memberPath(path, "name"), i) ~ ": missing parent");
-            enforce(i != 0 || name.length == 0, at(memberPath(path, "name"), 0) ~ ": expected empty root name");
-            auto siblings = h.parents[i] in names;
-            enforce(siblings is null || name !in *siblings, at(memberPath(path, "name"), i) ~ ": duplicate sibling name");
-            names[h.parents[i]][name] = true;
+            checkName(names, h.parents[i], name, cast(uint) i, at(memberPath(path, "name"), i));
             h.names ~= name;
         }
-        enforce(h.names.length && h.names.length == h.parents.length, memberPath(path, "name") ~ ": expected one name per node");
+        checkNodeCount(h, path);
         h.roles = new Role[h.names.length];
         h.prunedCounts = new ulong[h.names.length];
         if (f[6])
@@ -219,7 +206,7 @@ private struct Loader
                 enforce(i < h.roles.length, at(memberPath(path, "role"), i) ~ ": too many roles");
                 if (isNull(entry))
                     continue;
-                enforce(i != 0, at(memberPath(path, "role"), 0) ~ ": expected null root role");
+                checkRole(Role.outside, i, at(memberPath(path, "role"), i));
                 switch (str(entry, at(memberPath(path, "role"), i)))
                 {
                     case "outside": h.roles[i] = Role.outside; break;
@@ -232,29 +219,28 @@ private struct Loader
             foreach (_, entry; items(f[7], Kind.object, memberPath(path, "count")))
             {
                 auto where = memberPath(memberPath(path, "count"), tokens[entry].key);
-                auto node = decimal(tokens[entry].key, where, h.names.length - 1);
-                enforce(h.roles[node] == Role.pruned && !h.prunedCounts[node], where ~ ": unexpected or duplicate count");
-                auto count = readInteger!ulong(tokens[entry], where, "integer");
-                enforce(count > 0, where ~ ": expected positive pruned count");
-                h.prunedCounts[node] = count;
+                auto node = checkIndex(decimal(tokens[entry].key, where), h.names.length, where, ": key out of range");
+                h.prunedCounts[node] = checkCount(h.roles[node], h.prunedCounts[node],
+                    readInteger!ulong(tokens[entry], where, "integer"), where);
             }
-        foreach (node, role; h.roles)
-            enforce(role != Role.pruned || h.prunedCounts[node], memberPath(memberPath(path, "count"), node.to!string) ~ ": missing pruned count");
-        if (f[8] && !isNull(f[8]))
+        checkPrunedCounts(h, path);
+        h.hasLeafMap = f[8] && !isNull(f[8]);
+        checkLeafMap(dim, h.hasLeafMap, memberPath(path, "leaf"));
+        if (h.hasLeafMap)
         {
-            enforce(dim != DimensionId.location, memberPath(path, "leaf") ~ ": expected identity mapping");
-            h.hasLeafMap = true;
             foreach (i, entry; items(f[8], Kind.array, memberPath(path, "leaf")))
-                h.leaf ~= cast(uint) number(entry, at(memberPath(path, "leaf"), i), 0, h.names.length - 1);
+            {
+                auto where() { return at(memberPath(path, "leaf"), i); }
+                h.leaf ~= checkIndex(cast(ulong) integer(entry, where), h.names.length, where);
+            }
         }
-        enforce(dim != DimensionId.process || h.hasLeafMap, memberPath(path, "leaf") ~ ": expected explicit PID mapping");
         if (f[9])
         {
             enforce(dim == DimensionId.type, memberPath(path, "hints") ~ ": unknown field");
             foreach (_, entry; items(f[9], Kind.object, memberPath(path, "hints")))
             {
                 auto where = memberPath(memberPath(path, "hints"), tokens[entry].key);
-                auto node = cast(uint) decimal(tokens[entry].key, where, h.names.length - 1);
+                auto node = checkIndex(decimal(tokens[entry].key, where), h.names.length, where, ": key out of range");
                 enforce(node !in h.hints, where ~ ": duplicate JSON key");
                 HierarchyId[] hints;
                 foreach (i, hint; items(entry, Kind.array, where))
@@ -269,9 +255,7 @@ private struct Loader
         }
         if (f[11])
             readNodeTexts(f[11], h.notes, h.names.length, memberPath(path, "notes"));
-        h.prepare();
-        if (dim == DimensionId.location)
-            checkLocation(h, path);
+        prepareHierarchy(model, h, path);
         return h;
     }
 
@@ -280,81 +264,9 @@ private struct Loader
         foreach (_, entry; items(index, Kind.object, path))
         {
             auto where = memberPath(path, tokens[entry].key);
-            auto node = cast(uint) decimal(tokens[entry].key, where, nodes - 1);
+            auto node = checkIndex(decimal(tokens[entry].key, where), nodes, where, ": key out of range");
             enforce(node !in texts, where ~ ": duplicate JSON key");
             texts[node] = str(entry, where);
-        }
-    }
-
-    void checkLocation(ref const Hierarchy h, string path)
-    {
-        uint swap;
-        foreach (i; 1 .. h.names.length)
-            if (h.parents[i] == 0 && h.names[i] == "Swap")
-                swap = cast(uint) i;
-        foreach (i; 1 .. h.names.length)
-        {
-            auto name = h.names[i];
-            auto parent = h.parents[i];
-            enforce(parent == 0 || parent == swap, at(memberPath(path, "parent"), i) ~ ": only Swap has placement children");
-            if (parent == 0)
-            {
-                enforce(name == "RAM" || name == "Swap", at(memberPath(path, "name"), i) ~ ": unknown location");
-                if (name == "RAM")
-                    model.ram = cast(uint) i;
-            }
-            else
-                enforce(name == "Compressed in RAM" || name == "On swap device" || name == "<not attributed>",
-                    at(memberPath(path, "name"), i) ~ ": unknown swap placement");
-            auto role = parent != 0 && name == "<not attributed>" ? Role.remainder : Role.ordinary;
-            enforce(h.roles[i] == role, at(memberPath(path, "role"), i) ~ ": invalid location role");
-        }
-        enforce(model.ram != 0, memberPath(path, "name") ~ ": missing RAM");
-    }
-
-    void checkPidMapping(string path)
-    {
-        auto process = &model.hierarchies[HierarchyId.process];
-        auto program = &model.hierarchies[HierarchyId.program];
-        enforce(process.leaf.length == program.leaf.length, memberPath(at(path, 1), "leaf") ~ ": mismatched PID column domain");
-        model.pidValues = new ulong[process.leaf.length];
-        bool[ulong] pids;
-        foreach (i, h; [process, program])
-        {
-            auto prefix = memberPath(at(path, i), "leaf");
-            auto used = new bool[h.names.length];
-            foreach (value, node; h.leaf)
-            {
-                auto where = at(prefix, value);
-                auto role = h.roles[node];
-                auto name = h.names[node];
-                enforce(role == Role.pruned || !used[node], where ~ ": duplicate non-pruned node");
-                used[node] = true;
-                if (role == Role.ordinary)
-                {
-                    auto start = name.lastIndexOf(" (");
-                    enforce(start >= 0 && name[$ - 1] == ')', where ~ ": expected PID name");
-                    auto pid = decimal(name[start + 2 .. $ - 1], where);
-                    auto metadata = pid in model.processes;
-                    enforce(metadata !is null && name[0 .. start] == metadata.program,
-                        where ~ ": PID name disagrees with processes");
-                    if (i == 0)
-                    {
-                        enforce(pid !in pids, where ~ ": duplicate PID");
-                        pids[pid] = true;
-                        model.pidValues[value] = pid;
-                    }
-                    else
-                        enforce(model.pidValues[value] == pid, where ~ ": PID identity disagrees with Process leaf map");
-                }
-                if (i != 0)
-                {
-                    auto other = process.leaf[value];
-                    enforce(role == process.roles[other] &&
-                        (role == Role.pruned || name == process.names[other]),
-                        where ~ ": identity disagrees with Process leaf map");
-                }
-            }
         }
     }
 
@@ -368,15 +280,14 @@ private struct Loader
         foreach (i, entry; items(f[1], Kind.array, totalsPath))
         {
             enforce(i < block.totals.length, totalsPath ~ ": expected two totals");
-            block.totals[i] = number(entry, at(totalsPath, i));
+            block.totals[i] = amount(entry, at(totalsPath, i));
             ++count;
         }
         enforce(count == block.totals.length, totalsPath ~ ": expected two totals");
         block.owner[] = absent;
         foreach (i, entry; items(f[2], Kind.array, memberPath(path, "factors")))
             block.factors ~= readFactor(entry, cast(uint) i, block, at(memberPath(path, "factors"), i));
-        foreach (owner; block.owner)
-            enforce(owner != absent, memberPath(path, "factors") ~ ": missing dimensions");
+        checkOwners(block, memberPath(path, "factors"));
         return block;
     }
 
@@ -387,8 +298,7 @@ private struct Loader
         foreach (i, entry; items(f[0], Kind.array, memberPath(path, "dimensions")))
         {
             auto dim = id!DimensionId(entry, at(memberPath(path, "dimensions"), i));
-            enforce(block.owner[dim] == absent, at(memberPath(path, "dimensions"), i) ~ ": repeated dimension");
-            block.owner[dim] = factorIndex;
+            claimDimension(block, factorIndex, dim, at(memberPath(path, "dimensions"), i));
             factor.dimensions ~= dim;
         }
         size_t count;
@@ -400,39 +310,32 @@ private struct Loader
             auto h = &model.hierarchies[cast(HierarchyId) dim];
             foreach (row, entry; items(column, Kind.array, where))
             {
-                auto value = cast(uint) number(entry, at(where, row), 0, cast(long) h.valueCount - 1);
-                if (dim == DimensionId.location)
-                    enforce(h.acceptsValue(value),
-                        at(where, row) ~ ": expected RAM or a Swap placement");
-                factor.columns[dim] ~= value;
+                auto rowPath() { return at(where, row); }
+                factor.columns[dim] ~= checkValue(*h, integer(entry, rowPath), rowPath);
             }
             ++count;
         }
-        enforce(count != 0 && count == factor.dimensions.length, memberPath(path, "columns") ~ ": expected a column per dimension");
+        checkColumnCount(count, factor.dimensions.length, memberPath(path, "columns"));
         factor.fair = readAmounts(f[2], block.totals[0], memberPath(path, "fair"));
         factor.represented = readAmounts(f[3], block.totals[1], memberPath(path, "represented"));
-        enforce(factor.represented.length == factor.fair.length, memberPath(path, "represented") ~ ": wrong row count");
+        checkRowCount(factor.represented.length, factor.fair.length, memberPath(path, "represented"));
         foreach (i, dim; factor.dimensions)
-            enforce(factor.columns[dim].length == factor.fair.length, at(memberPath(path, "columns"), i) ~ ": wrong row count");
+            checkRowCount(factor.columns[dim].length, factor.fair.length, at(memberPath(path, "columns"), i));
         if (f[4])
         {
             auto where = memberPath(path, "reduced");
-            // A lowered row has to be locatable in every hierarchy.
-            enforce(factor.dimensions.length == dimensionCount, where ~ ": expected a factor of all dimensions");
+            checkReduced(factor, where);
             foreach (i, entry; items(f[4], Kind.array, where))
-                factor.reduced ~= number(entry, at(where, i));
-            enforce(factor.reduced.length == factor.fair.length, where ~ ": wrong row count");
+            {
+                auto rowPath() { return at(where, i); }
+                auto reduced = amount(entry, rowPath);
+                addReducedTotal(reducedTotal, reduced, rowPath);
+                factor.reduced ~= reduced;
+            }
+            checkRowCount(factor.reduced.length, factor.fair.length, where);
         }
 
-        bool[uint[dimensionCount]] seen;
-        foreach (row; 0 .. factor.fair.length)
-        {
-            uint[dimensionCount] tuple;
-            foreach (dim; factor.dimensions)
-                tuple[dim] = factor.columns[dim][row];
-            enforce(tuple !in seen, memberPath(path, "columns") ~ ": duplicate dimension tuple at row " ~ row.to!string);
-            seen[tuple] = true;
-        }
+        checkTuples(factor, memberPath(path, "columns"));
         return factor;
     }
 
@@ -441,12 +344,11 @@ private struct Loader
         long[] amounts;
         foreach (i, entry; items(index, Kind.array, path))
         {
-            auto value = number(entry, at(path, i));
-            enforce(value <= total, path ~ ": sum differs from block total");
-            total -= value;
+            auto value = amount(entry, at(path, i));
+            subtractAmount(total, value, path);
             amounts ~= value;
         }
-        enforce(total == 0, path ~ ": sum differs from block total");
+        checkAmountSum(total, path);
         return amounts;
     }
 }

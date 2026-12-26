@@ -36,17 +36,23 @@ struct Hierarchy
     string[uint] notes;
 
     uint[] depths;
+    private uint[] jumps;
     bool[] terminal;
     uint[] soleValue;
 
     void prepare()
     {
         depths = new uint[parents.length];
+        jumps = new uint[parents.length];
         terminal = new bool[parents.length];
         terminal[] = true;
         foreach (node, parent; parents[1 .. $])
         {
             depths[node + 1] = depths[parent] + 1;
+            auto first = jumps[parent], second = jumps[first];
+            // Merge adjacent jumps of equal length into the new node's jump.
+            jumps[node + 1] = depths[parent] - depths[first] == depths[first] - depths[second]
+                ? second : parent;
             terminal[parent] = false;
         }
         soleValue = new uint[parents.length];
@@ -81,8 +87,31 @@ struct Hierarchy
     uint ancestor(uint node, uint depth) const
     {
         while (depths[node] > depth)
-            node = parents[node];
+            node = depths[jumps[node]] >= depth ? jumps[node] : parents[node];
         return node;
+    }
+}
+
+unittest // Jump lookup agrees with walking parents, for chains and branching trees.
+{
+    import std.random : Random, uniform;
+
+    auto random = Random(23);
+    foreach (chain; [false, true])
+    {
+        Hierarchy h;
+        h.parents = new uint[10_001];
+        foreach (uint node; 1 .. 10_001)
+            h.parents[node] = chain ? node - 1 : uniform(0U, node, random);
+        h.prepare();
+        foreach (uint node; 1 .. 10_001)
+        {
+            uint depth = uniform(0U, h.depths[node] + 2, random);
+            uint expected = node;
+            while (h.depths[expected] > depth)
+                expected = h.parents[expected];
+            assert(h.ancestor(node, depth) == expected);
+        }
     }
 }
 

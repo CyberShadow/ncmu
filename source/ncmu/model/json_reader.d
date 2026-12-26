@@ -22,6 +22,10 @@ package struct JsonReader
     private JsonParser!() parser;
     private Appender tokens;
     private bool version3;
+    private size_t skippedKeys;
+
+    private enum maxTokens = 16_000_000;
+    private enum maxSkippedKeys = 1_000_000;
 
     private alias Appender = typeof(appender!(Token[])());
 
@@ -36,7 +40,7 @@ package struct JsonReader
     {
         parser.skipWhitespace();
         requireSyntax(!parser.eof && parser.peek == '{', "$", "expected object");
-        readValue(null, true, () => "$", true);
+        readValue(null, true, () => "$", 0);
         parser.skipWhitespace();
         requireSyntax(parser.eof, "$", "trailing data after JSON document");
         return tokens.data;
@@ -120,12 +124,20 @@ package struct JsonReader
         return parser.slice(start, parser.mark);
     }
 
-    private void readValue(string key, bool retain, scope string delegate() path, bool document = false)
+    private void appendToken(Token token)
     {
+        enforce(tokens.data.length < maxTokens, "Model exceeds 16 million JSON tokens");
+        tokens.put(token);
+    }
+
+    private void readValue(string key, bool retain, scope string delegate() path, uint depth)
+    {
+        requireSyntax(depth < 128, path(), "JSON nesting exceeds 128 levels");
+        immutable document = depth == 0;
         parser.skipWhitespace();
         auto index = tokens.data.length;
         if (retain)
-            tokens.put(Token(key));
+            appendToken(Token(key));
 
         Kind kind;
         string text;
@@ -140,6 +152,8 @@ package struct JsonReader
                     break;
                 string[8] firstKeys = void;
                 size_t keyCount;
+                // Only open objects need their keys for duplicate detection.
+                scope(exit) skippedKeys -= keyCount;
                 bool[string] seen;
                 while (true)
                 {
@@ -163,11 +177,13 @@ package struct JsonReader
                     }
                     if (!keepField)
                     {
+                        enforce(skippedKeys < maxSkippedKeys,
+                            "Model exceeds 1 million keys in open skipped JSON objects");
                         if (keyCount < firstKeys.length)
                         {
                             enforce(!firstKeys[0 .. keyCount].canFind(field),
                                 version3 ? fieldPath() ~ ": duplicate JSON key" : "model: duplicate JSON key " ~ field);
-                            firstKeys[keyCount++] = field;
+                            firstKeys[keyCount] = field;
                         }
                         else
                         {
@@ -177,15 +193,17 @@ package struct JsonReader
                             enforce(field !in seen, version3 ? fieldPath() ~ ": duplicate JSON key" : "model: duplicate JSON key " ~ field);
                             seen[field] = true;
                         }
+                        ++keyCount;
+                        ++skippedKeys;
                     }
                     if (skipDiagnostics)
                     {
                         auto position = tokens.data.length;
-                        readValue(field, false, &fieldPath);
-                        tokens.put(Token(field, null, cast(uint)(position + 1), Kind.object));
+                        readValue(field, false, &fieldPath, depth + 1);
+                        appendToken(Token(field, null, cast(uint)(position + 1), Kind.object));
                     }
                     else
-                        readValue(field, keepField, &fieldPath);
+                        readValue(field, keepField, &fieldPath, depth + 1);
                     parser.skipWhitespace();
                     if (take('}'))
                         break;
@@ -202,7 +220,7 @@ package struct JsonReader
                 while (true)
                 {
                     string itemPath() { return path() ~ "[" ~ item.to!string ~ "]"; }
-                    readValue(null, retain, &itemPath);
+                    readValue(null, retain, &itemPath, depth + 1);
                     parser.skipWhitespace();
                     if (take(']'))
                         break;
@@ -236,6 +254,33 @@ package struct JsonReader
         if (retain)
             tokens.data[index] = Token(key, text, tokens.data.length.to!uint, kind);
     }
+}
+
+unittest // Dense retained values cannot grow the token table beyond its limit.
+{
+    import std.array : replicate;
+    import std.exception : collectExceptionMsg;
+
+    auto reader = JsonReader(`{"values":[` ~ "0,".replicate(JsonReader.maxTokens) ~ "0]}", true);
+    assert(reader.readDocument().collectExceptionMsg == "Model exceeds 16 million JSON tokens");
+}
+
+unittest // Finished objects release their allowance, even if another object follows.
+{
+    import std.exception : collectExceptionMsg;
+    import std.format : formattedWrite;
+
+    auto members = appender!string();
+    foreach (key; 1 .. JsonReader.maxSkippedKeys / 2)
+        members.formattedWrite!`"%s":0,`(key);
+    auto object = "{" ~ members.data ~ `"last":0}`;
+    auto reader = JsonReader(`{"diagnostics":{"values":[` ~ object ~ "," ~ object ~ "]}}", true);
+    assert(reader.readDocument().length == 2);
+
+    auto parent = object[0 .. $ - 1] ~ `,"nested":` ~ object ~ "}";
+    auto nested = JsonReader(`{"diagnostics":` ~ parent ~ "}", true);
+    assert(nested.readDocument().collectExceptionMsg ==
+        "Model exceeds 1 million keys in open skipped JSON objects");
 }
 
 package T readInteger(T = long)(Token token, lazy string path, lazy string field)

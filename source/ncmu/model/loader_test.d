@@ -16,6 +16,19 @@ version (unittest)
         return parseJSON(readText(fixturePath));
     }
 
+    JSONValue fixtureWithReducedTotal(long secondAmount)
+    {
+        auto document = fixture();
+        foreach (block, factorIndex; [0, 1])
+        {
+            auto factor = &document["blocks"].array[block]["factors"].array[factorIndex];
+            auto reduced = new long[(*factor)["fair"].array.length];
+            reduced[0] = block == 0 ? long.max - 1 : secondAmount;
+            (*factor)["reduced"] = JSONValue(reduced);
+        }
+        return document;
+    }
+
     private void assertRejected(JSONValue document, string path)
     {
         assertRawRejected(document.toString(), path);
@@ -52,6 +65,7 @@ unittest // Load the uncompressed v3 fixture, including its capture metadata.
 
 unittest // Load the same fixture in the gzip distribution format.
 {
+    import std.exception : collectExceptionMsg;
     import std.file : remove, tempDir, write;
     import std.path : buildPath;
     import std.uuid : randomUUID;
@@ -59,9 +73,45 @@ unittest // Load the same fixture in the gzip distribution format.
 
     auto path = buildPath(tempDir(), randomUUID().toString() ~ ".json.gz");
     auto compressor = new Compress(HeaderFormat.gzip);
-    write(path, compressor.compress(readText(fixturePath)) ~ compressor.flush());
+    auto bytes = compressor.compress(readText(fixturePath)) ~ compressor.flush();
+    write(path, bytes);
     scope (exit) remove(path);
     assertFixture(loadModel(path));
+    write(path, bytes ~ [cast(ubyte) 0]);
+    assert(collectExceptionMsg(loadModel(path)) == "Trailing data after gzip member");
+}
+
+unittest // Supporting data has the same nesting limit as retained values.
+{
+    import std.array : replicate;
+    import std.exception : collectExceptionMsg;
+    import std.string : endsWith, stripRight;
+
+    auto input = readText(fixturePath).stripRight()[0 .. $ - 1] ~
+        `,"diagnostics":{"nested":` ~ "[".replicate(128) ~ "0" ~ "]".replicate(128) ~ "}}";
+    assert(collectExceptionMsg(parseModel(input)).endsWith("JSON nesting exceeds 128 levels"));
+}
+
+unittest // A valid byte total cannot hide repeated dimension tuples.
+{
+    auto document = fixture();
+    auto factor = &document["blocks"].array[0]["factors"].array[0];
+    foreach (ref column; (*factor)["columns"].array)
+        column.array[1] = column.array[0];
+    assertRejected(document, "$.blocks[0].factors[0].columns");
+}
+
+unittest // Process references must fit even when several processes are selected.
+{
+    foreach (field; ["rss_bytes", "swap_ref_bytes"])
+    {
+        auto document = fixture();
+        foreach (pid; ["10", "11"])
+            document["processes"][pid][field] = JSONValue(long.max);
+        import std.exception : collectExceptionMsg;
+        import std.algorithm : canFind;
+        assert(collectExceptionMsg(parseModel(document.toString())).canFind("total overflow"));
+    }
 }
 
 unittest // Any hierarchy can carry node notes, keyed by an existing node.
@@ -87,8 +137,11 @@ unittest // Either accounting column may disagree with the block totals.
     }
 }
 
-unittest // Lowered bytes need one value per row of a factor of all dimensions.
+unittest // Lowered bytes need one value per row of a factor of all dimensions, or of type and file.
 {
+    import std.algorithm : canFind, filter;
+    import std.array : array;
+
     auto document = fixture();
     auto factor = &document["blocks"].array[0]["factors"].array[0];
     auto reduced = new JSONValue[(*factor)["fair"].array.length];
@@ -100,9 +153,108 @@ unittest // Lowered bytes need one value per row of a factor of all dimensions.
     assertRejected(document, "$.blocks[0].factors[0].reduced");
 
     document = fixture();
-    factor = &document["blocks"].array[1]["factors"].array[1];
-    (*factor)["reduced"] = JSONValue([0, 0]);
-    assertRejected(document, "$.blocks[1].factors[1].reduced");
+    auto block = &document["blocks"].array[1];
+    auto ram = (*block)["factors"].array[0]["columns"].array[0].array[0];
+    static immutable names = ["type", "location", "unit", "process", "file", "state"];
+
+    // One row of each block total in every factor, so that any set of dimensions fits.
+    void refactor(const string[] dimensions, long[] reduced)
+    {
+        JSONValue oneRow(const string[] group)
+        {
+            JSONValue[] columns;
+            foreach (name; group)
+                columns ~= JSONValue([name == "location" ? ram : JSONValue(0)]);
+            return JSONValue(["dimensions": JSONValue(group.dup), "columns": JSONValue(columns),
+                "fair": JSONValue([(*block)["totals"].array[0]]),
+                "represented": JSONValue([(*block)["totals"].array[1]])]);
+        }
+        auto first = oneRow(dimensions);
+        first["reduced"] = JSONValue(reduced);
+        JSONValue[] factors = [first];
+        auto rest = names.filter!(name => !dimensions.canFind(name)).array;
+        if (rest.length)
+            factors ~= oneRow(rest);
+        (*block)["factors"] = JSONValue(factors);
+    }
+
+    enum path = "$.blocks[1].factors[0].reduced";
+    foreach (dimensions; [["type", "file"], ["file", "type"]])
+    {
+        refactor(dimensions, [7]);
+        assert(parseModel(document.toString()).blocks[1].factors[0].reduced == [7L]);
+        refactor(dimensions, [-1]);
+        assertRejected(document, path ~ "[0]");
+        foreach (wrong; [cast(long[]) [], [7L, 7]])
+        {
+            refactor(dimensions, wrong);
+            assertRejected(document, path);
+        }
+    }
+    foreach (dimensions; [["type"], ["file"], names[0 .. $ - 1].dup, ["type", "location"]])
+    {
+        refactor(dimensions, [7]);
+        assertRejected(document, path);
+    }
+}
+
+unittest // The File split reports the largest model-wide reduction.
+{
+    import ncmu.model.engine : Engine;
+    import std.algorithm : map, sum;
+
+    auto engine = new Engine(parseModel(fixtureWithReducedTotal(1).toString()));
+    auto mark = engine.children(engine.root(), HierarchyId.file).mark;
+    assert(mark !is null);
+    assert(mark.reductions.map!(reduction => reduction.bytes).sum == long.max);
+}
+
+unittest // A reduced row at the root of File has a label.
+{
+    import ncmu.model.engine : Engine;
+
+    auto document = fixture();
+    auto factor = &document["blocks"].array[1]["factors"].array[1];
+    (*factor)["columns"].array[1].array[0] = JSONValue(0);
+    (*factor)["reduced"] = parseJSON("[7,0]");
+    auto engine = new Engine(parseModel(document.toString()));
+    auto mark = engine.children(engine.root(), HierarchyId.file).mark;
+    auto entries = engine.loweredEntries(mark);
+    assert(entries.length == 1 && entries[0].name == "<direct>");
+}
+
+unittest // An empty companion factor places no lowered rows under any location.
+{
+    import ncmu.model.engine : Engine;
+
+    auto document = fixture();
+    auto block = document["blocks"].array[1];
+    block["totals"] = parseJSON("[0,0]");
+    auto companion = &block["factors"].array[0];
+    foreach (ref column; (*companion)["columns"].array)
+        column = parseJSON("[]");
+    (*companion)["fair"] = parseJSON("[]");
+    (*companion)["represented"] = parseJSON("[]");
+    auto reduced = &block["factors"].array[1];
+    (*reduced)["fair"] = parseJSON("[0,0]");
+    (*reduced)["represented"] = parseJSON("[0,0]");
+    (*reduced)["reduced"] = parseJSON("[7,0]");
+    document["blocks"].array[1] = block;
+    auto engine = new Engine(parseModel(document.toString()));
+    auto root = engine.root();
+    assert(engine.children(root, HierarchyId.file).mark !is null);
+    foreach (child; engine.children(root, HierarchyId.location).order[0])
+        assert(engine.children(child, HierarchyId.file).mark is null);
+}
+
+unittest // Individually valid reductions can overflow across blocks.
+{
+    import std.exception : collectException;
+
+    auto error = collectException(parseModel(fixtureWithReducedTotal(2).toString()));
+    enum expected = "$.blocks[1].factors[1].reduced[0]: model reduced total overflow";
+    assert(error !is null, "Expected rejection: " ~ expected);
+    assert(error.msg == expected, error.msg);
 }
 
 unittest // A dimension missing from a block is rejected.

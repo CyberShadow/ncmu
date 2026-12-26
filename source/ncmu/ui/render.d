@@ -1,6 +1,7 @@
 module ncmu.ui.render;
 
-import std.algorithm : clamp, max, min, any, count, sort;
+import std.algorithm : clamp, max, min, any, count, filter, map, sort;
+import std.array : array;
 import std.format : format;
 import std.exception : enforce;
 import std.string : join, startsWith;
@@ -9,9 +10,10 @@ import ncmu.model.engine : Node, StepKind;
 import ncmu.model.model : Accounting, Bytes, DimensionId, HierarchyId, Model, Place, Role, displayText;
 import ncmu.model.palette;
 import ncmu.model.palette : TypeInfo;
-import ncmu.ui.cells : Attr, Cell, CellBuffer, displayPrefix, displayWidth, wrapText;
+import ncmu.ui.cells : Attr, Cell, CellBuffer, boundedText, bytesPerColumn, displayPrefix,
+    displayWidth, wrapText;
 import ncmu.view.bars : alignedRuns, renderRuns;
-import ncmu.view.format : humanSize, percent;
+import ncmu.view.format : humanSize, humanSizeUnsigned, percent;
 import ncmu.view.layout : Marker, Row;
 import ncmu.view.state : Action, ViewState, accountingLabels, lowerLabel;
 
@@ -84,7 +86,7 @@ private string[7] compactSplitLabels(const Model model, int width)
 {
     string[7] labels, compact;
     foreach (i, ref label; labels)
-        label = displayText(model.hierarchies[i].label);
+        label = displayText(boundedText(model.hierarchies[i].label, width * bytesPerColumn));
 
     // Each button has a key and a gap. Leave room for [ ] and the override dot.
     enum chrome = 7 * 2 + 6 + 3 + 1;
@@ -113,7 +115,8 @@ private string[7] compactSplitLabels(const Model model, int width)
     return used <= budget ? compact : typeof(compact).init;
 }
 
-Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geometry, int helpOffset = -1)
+Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geometry, int helpOffset = -1,
+    string headline = null, bool canRescan = false)
 {
     Frame frame;
     frame.buffer = CellBuffer(geometry.width, geometry.height);
@@ -128,7 +131,7 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
 
     if (helpOffset >= 0)
     {
-        drawHelp(screen, helpOffset, state, model);
+        drawHelp(screen, helpOffset, state, model, canRescan);
         return frame;
     }
 
@@ -143,7 +146,10 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
 
     screen.fill(0, 0, width, title);
     auto mode = root.name ~ " · " ~ accountingLabels[state.accounting];
-    screen.put(1, 0, width - 1, "ncmu  " ~ mode ~ " · Snapshot " ~ displayText(model.capturedAt), title);
+    auto lead = headline.length ? displayText(headline) ~ " · " : null;
+    int titleWidth = width - 1;
+    screen.put(1, 0, titleWidth, "ncmu  " ~ lead ~ mode ~ " · Snapshot " ~
+        displayText(model.capturedAt), title);
     if (auto splitNode = state.splitTarget(rows))
     {
         int tabX = 1;
@@ -159,7 +165,7 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
         {
             auto hierarchy = state.splitForKey(key);
             auto dimension = model.hierarchies[hierarchy];
-            auto label = width < 80 ? compact[hierarchy] : displayText(dimension.label);
+            auto label = width < 80 ? compact[hierarchy] : dimension.label;
             auto labelWidth = width < 80 ? displayWidth(label) : labelWidths[hierarchy];
             bool active = split == hierarchy;
             auto style = active ? activeTab : state.engine.exhausted(splitNode, hierarchy) ? muted : Cell.init;
@@ -169,7 +175,8 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
             if (label.length)
             {
                 x += screen.put(x, 1, 2, dimension.key ~ " ", style);
-                x += screen.put(x, 1, labelWidth, label, style);
+                x += width < 80 ? screen.put(x, 1, labelWidth, label, style)
+                    : screen.putDecoded(x, 1, labelWidth, label, style);
             }
             else
                 x += screen.put(x, 1, 1, dimension.key, style);
@@ -190,11 +197,12 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
     }
     toggle(state.accounting == Accounting.fair ? "a [Fair] Represented" :
         "a Fair [Represented]", Action.accounting);
-    toggle("c Colour: " ~ displayText(model.hierarchies[palette.hierarchy].label), Action.colour);
+    auto colourLabel = model.hierarchies[palette.hierarchy].label;
+    toggle("c Colour: " ~ displayText(boundedText(colourLabel, width * bytesPerColumn)), Action.colour);
 
     auto size = humanSize(selectedNode.bytes[state.accounting]);
     int sizeX = width - displayWidth(size) - 1;
-    screen.put(1, 3, sizeX - 2, displayText(state.breadcrumb(selectedNode)));
+    screen.putJoinedDecoded(1, 3, sizeX - 2, state.breadcrumbParts(selectedNode), "");
     screen.put(sizeX, 3, displayWidth(size), size);
     if (geometry.firstRow > 6)
         screen.fill(0, 4, width, rule);
@@ -252,12 +260,15 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
         // An expanded row names the dimension that groups its children.
         string tag;
         if (row.marker == Marker.expanded)
-            tag = " ▸ by " ~ lowerLabel(model.hierarchies[state.effectiveSplit(row.node)].label);
+        {
+            auto splitLabel = model.hierarchies[state.effectiveSplit(row.node)].label;
+            tag = " ▸ by " ~ lowerLabel(boundedText(splitLabel, width * bytesPerColumn));
+        }
         int tagWidth = displayWidth(tag);
         // Deep indentation can leave no room beside a legible name.
         if (width - x - tagWidth < 8)
             tag = null, tagWidth = 0;
-        int nameEnd = x + screen.put(x, y, width - x - tagWidth, displayText(row.name), style);
+        int nameEnd = x + screen.putDecoded(x, y, width - x - tagWidth, row.name, style);
         if (tag.length)
         {
             auto tagStyle = muted;
@@ -281,14 +292,16 @@ Frame render(const Model model, ref ViewState state, Row[] rows, Geometry geomet
         int x = 1 + (entry % 4) * columnWidth;
         int y = geometry.footerY + 1 + entry / 4;
         screen.put(x, y, 1, type.hatched ? "░" : "■", Cell(' ', type.color));
-        screen.put(x + 2, y, columnWidth - 3, displayText(type.legend), muted);
+        screen.putDecoded(x + 2, y, columnWidth - 3, type.legend, muted);
         ++entry;
     }
-    screen.put(1, height - 2, width - 1, displayText(model.provenance.join(" · ")), muted);
+    // The title already carries the headline.
+    screen.putJoinedDecoded(1, height - 2, width - 1,
+        model.provenance.filter!(line => line != headline), " · ", muted);
     auto actions = state.atTop ? "? Help  q Quit" : "? Help  q Back";
     int actionX = width - displayWidth(actions) - 1;
     auto hints = "↑↓ Move  Tab Split  Enter Open  i Info  Space Fold";
-    screen.put(1, height - 1, actionX - 2, state.message.length ? displayText(state.message) : hints);
+    screen.putDecoded(1, height - 1, actionX - 2, state.message.length ? state.message : hints);
     screen.put(actionX, height - 1, displayWidth(actions), actions);
     return frame;
 }
@@ -330,11 +343,22 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
     void line(string text, Cell style = panel)
     {
         if (y < bottom)
-            screen.put(1, y++, content, displayText(text), style);
+            screen.putDecoded(1, y++, content, text, style);
+    }
+    string detailPrefix(string text)
+    {
+        auto prefix = boundedText(text, max(0, bottom - y) * content * bytesPerColumn);
+        return prefix.length != text.length ? prefix ~ "…" : prefix;
+    }
+    string[] paragraphLines(string text)
+    {
+        if (y >= bottom)
+            return null;
+        return wrapText(displayText(detailPrefix(text)), content);
     }
     void paragraph(string text)
     {
-        foreach (part; wrapText(displayText(text), content))
+        foreach (part; paragraphLines(text))
             line(part);
     }
 
@@ -344,7 +368,7 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
             return;
         auto amount = humanSize(bytes);
         auto amountWidth = displayWidth(amount);
-        screen.put(1, y, content - amountWidth - 1, displayText(label), panel);
+        screen.putDecoded(1, y, content - amountWidth - 1, label, panel);
         screen.put(1 + content - amountWidth, y++, amountWidth, amount, panel);
     }
 
@@ -353,39 +377,44 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
     if (node !is null && node.step.kind == StepKind.changed)
     {
         line(humanSize(row.bytes));
-        long[string] entries;
+        auto entries = state.engine.loweredEntries(node);
         long total;
-        foreach (reduction; node.reductions)
-        {
-            entries[state.engine.entryName(reduction)] += reduction.bytes;
-            total += reduction.bytes;
-        }
-        auto names = entries.keys;
-        names.sort!((a, b) => entries[a] != entries[b] ? entries[a] > entries[b] : a < b);
-        auto story = "Memory kept changing while ncmu was measuring it. The list of cached files " ~
-            "was read a little after the page totals, and by then it had grown by " ~
-            humanSize(total) ~ ". ";
-        if (names.length == 1)
+        foreach (entry; entries)
+            total += entry.bytes;
+        immutable objects = node.reductions.any!(reduction => reduction.fileOnly);
+        immutable files = node.reductions.any!(reduction => !reduction.fileOnly);
+        auto cause = objects && files
+            ? "The cached files and kernel objects were listed a little after the totals were " ~
+                "read, and by then they took up " ~ humanSize(total) ~ " more than that. "
+            : objects
+            ? "Kernel objects were counted a little after the sizes of their caches were read, " ~
+                "and by then they took up " ~ humanSize(total) ~ " more than that. "
+            : "The list of cached files was read a little after the page totals, and by then it " ~
+                "had grown by " ~ humanSize(total) ~ ". ";
+        auto story = "Memory kept changing while ncmu was measuring it. " ~ cause;
+        if (entries.length == 1)
         {
             paragraph(story ~ "To keep the total correct, that amount was taken off the largest " ~
-                "entry, " ~ names[0] ~ ".");
+                "entry, " ~ detailPrefix(entries[0].name) ~ ".");
             return;
         }
         paragraph(story ~ "To keep the totals correct, that amount was taken off the largest entries:");
-        foreach (i, name; names)
+        foreach (i, entry; entries)
         {
-            auto text = humanSize(entries[name]) ~ " from " ~ name;
+            auto text = humanSize(entry.bytes) ~ " from " ~ detailPrefix(entry.name);
             // Keep two lines for the sum of what does not fit.
-            auto reserve = i + 1 == names.length ? 0 : 2;
-            if (y + wrapText(displayText(text), content).length + reserve > bottom)
+            auto reserve = i + 1 == entries.length ? 0 : 2;
+            auto lines = paragraphLines(text);
+            if (y + lines.length + reserve > bottom)
             {
                 long rest;
-                foreach (other; names[i .. $])
-                    rest += entries[other];
-                paragraph(format!"and %s more, %s in all"(names.length - i, humanSize(rest)));
+                foreach (other; entries[i .. $])
+                    rest += other.bytes;
+                paragraph(format!"and %s more, %s in all"(entries.length - i, humanSize(rest)));
                 break;
             }
-            paragraph(text);
+            foreach (part; lines)
+                line(part);
         }
         return;
     }
@@ -399,13 +428,14 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
     line(shares ~ (displayWidth(shares ~ " parent") <= content ? " parent" : " par."));
     if (node !is null)
     {
-        if (node.reductions.length && state.engine.sizedByFileList(node))
+        if (auto lowering = state.engine.lowering(node))
         {
             long lowered;
-            foreach (reduction; node.reductions)
+            foreach (reduction; lowering)
                 lowered += reduction.bytes;
+            auto measured = cast(ulong) row.bytes + cast(ulong) lowered;
             paragraph("Size lowered by " ~ humanSize(lowered) ~ " from the " ~
-                humanSize(row.bytes + lowered) ~ " measured. An estimate: memory grew while ncmu " ~
+                humanSizeUnsigned(measured) ~ " measured. An estimate: memory grew while ncmu " ~
                 "was measuring, and it cannot tell which entry really grew.");
         }
         auto places = node.places[state.accounting];
@@ -553,12 +583,13 @@ private void drawPanel(ref CellBuffer screen, int width, int top, int bottom, Ro
     }
 }
 
-int helpScrollLimit(int width, int height, ref const ViewState state, const Model model)
+int helpScrollLimit(int width, int height, ref ViewState state, const Model model, bool canRescan = false)
 {
-    return max(0, cast(int) helpLines(width, state, model).length - (height - 2));
+    auto lines = state.cachedHelp(width, canRescan, () => helpLines(width, state, model, canRescan));
+    return max(0, cast(int) lines.length - (height - 2));
 }
 
-private string[] helpLines(int width, ref const ViewState state, const Model model)
+private string[] helpLines(int width, ref const ViewState state, const Model model, bool canRescan)
 {
     string[] splitButtons;
     foreach (key; '1' .. '8')
@@ -579,6 +610,8 @@ private string[] helpLines(int width, ref const ViewState state, const Model mod
         "a    Toggle fair share / represented",
         "c    Cycle colouring dimension",
         "i    Toggle panel       Ctrl-L    Redraw       q    Quit at the top",
+    ];
+    paragraphs ~= [
         "? / F1    Open help",
         "",
         "The total is RAM (physical) + swapped-out data (logical size). " ~
@@ -595,15 +628,20 @@ private string[] helpLines(int width, ref const ViewState state, const Model mod
         "<changed while measuring> reports memory that grew while ncmu was measuring it. " ~
             "Its size is zero: the growth was taken off the largest entries it names.",
     ];
+    // The footer has room for one truncated line; list them all here.
+    if (model.provenance.length)
+        paragraphs ~= ["", "About this snapshot:"] ~ model.provenance.map!displayText.array;
     string[] lines;
     foreach (paragraph; paragraphs)
         lines ~= paragraph.length ? wrapText(paragraph, width - 2) : [""];
     return lines;
 }
 
-private void drawHelp(ref CellBuffer screen, int offset, ref const ViewState state, const Model model)
+private void drawHelp(ref CellBuffer screen, int offset, ref ViewState state, const Model model,
+    bool canRescan)
 {
-    auto lines = helpLines(screen.width, state, model);
+    auto width = screen.width;
+    auto lines = state.cachedHelp(width, canRescan, () => helpLines(width, state, model, canRescan));
     screen.put(1, 0, screen.width - 2, "ncmu Help", title);
     foreach (y, line; lines[offset .. min(lines.length, offset + screen.height - 2)])
         screen.put(1, cast(int) y + 1, screen.width - 2, line);

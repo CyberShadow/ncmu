@@ -7,9 +7,11 @@ version (unittest)
     import std.file : readText;
     import std.string : join, split, strip;
 
-    import ncmu.model.engine_test : loweredFixture;
+    import ncmu.model.build_test : emptyBuilder;
+    import ncmu.model.engine_test : loweredFixture, slabFixture;
     import ncmu.model.json : parseModel;
-    import ncmu.model.model : HierarchyId, Model;
+    import ncmu.model.loader_test : fixtureWithReducedTotal;
+    import ncmu.model.model : DimensionId, HierarchyId, Model, Role;
     import ncmu.model.palette : ACTIVE;
     import ncmu.ui.cells : CellBuffer, initLocale;
     import ncmu.ui.render : Frame, Geometry, render;
@@ -500,6 +502,17 @@ unittest // The sizeless row keeps the selection, and cannot be opened.
     assert(view.rows[view.state.selected].name == changed);
 }
 
+unittest // The measured size can exceed the signed range after restoring a reduction.
+{
+    auto model = parseModel(fixtureWithReducedTotal(1).toString());
+    auto view = Navigation(100, 30, model);
+    view.splitBy(HierarchyId.file);
+    view.selectRow("<none>");
+    assert(view.rows[view.state.selected].bytes > 1);
+    auto panel = view.panelText();
+    assert(panel.canFind("Size lowered by 8.00 EiB from the 8.00 EiB measured."), panel);
+}
+
 unittest // The panel of the sizeless row adds up what was taken off the entries it names.
 {
     auto view = Navigation(100, 30, loweredFixture());
@@ -541,4 +554,116 @@ unittest // A lowered row says so; a total that comes from the page totals does 
     view.press(Navigate.enter);
     view.selectRow("document-001");
     assert(view.panelText().canFind("Size lowered by 20 B from the 60 B measured."), view.panelText());
+}
+
+unittest // The panel of the sizeless row names what was measured after what, by the rows it holds.
+{
+    enum lead = "Memory kept changing while ncmu was measuring it. ";
+    enum both = lead ~ "The cached files and kernel objects were listed a little after the " ~
+        "totals were read, and by then they took up 25 B more than that.";
+    enum objects = lead ~ "Kernel objects were counted a little after the sizes of their caches " ~
+        "were read, and by then they took up 15 B more than that.";
+    enum files = lead ~ "The list of cached files was read a little after the page totals, and " ~
+        "by then it had grown by 10 B.";
+
+    // The panel of the sizeless row in the split of the root's descendant at `path`.
+    string panel(HierarchyId split, HierarchyId[] hierarchies, string[] path)
+    {
+        auto view = Navigation(160, 40, slabFixture());
+        auto node = view.rows[view.state.selected].node;
+        view.splitBy(hierarchies.length ? hierarchies[0] : split);
+        foreach (i, name; path)
+        {
+            view.selectRow(name);
+            node = view.rows[view.state.selected].node;
+            view.splitBy(i + 1 < hierarchies.length ? hierarchies[i + 1] : split);
+        }
+        // Rows expanded further down have marks of their own.
+        auto position = view.rows.countUntil!(row => row.name == changed && row.node.parent is node);
+        assert(position >= 0);
+        view.press(Navigate.first);
+        foreach (_; 0 .. position)
+            view.press(Navigate.down);
+        return view.panelText();
+    }
+
+    with (HierarchyId)
+    {
+        auto text = panel(file, null, null);
+        assert(text.canFind(both), text);
+        assert(text.canFind("docs on fs") && text.canFind("x on fs"), text);
+        text = panel(type, [file, type, type], ["fs", "Kernel"]);
+        assert(text.canFind(objects), text);
+        text = panel(type, [file, type, type], ["fs", "Cached files"]);
+        assert(text.canFind(files), text);
+    }
+}
+
+unittest // A folder of object caches says it was lowered; the caches themselves do not.
+{
+    auto view = Navigation(160, 40, slabFixture());
+    view.splitBy(HierarchyId.file);
+    view.selectRow("fs");
+    view.splitBy(HierarchyId.file);
+    view.selectRow("docs");
+    assert(view.panelText().canFind("Size lowered by 15 B from the 185 B measured."),
+        view.panelText());
+}
+
+version (unittest)
+{
+    /// The panel of the root's sizeless row in its split by File, over object
+    /// caches in folders of `fs`, each lowered by so much, and by so much more in
+    /// a second cache.
+    private string loweredPanel(long[string] lowered, long[string] more = null)
+    {
+        auto builder = emptyBuilder();
+        builder.internNode(HierarchyId.location, 0, "RAM");
+        foreach (id; [HierarchyId.process, HierarchyId.program])
+            builder.addLeafValue(id, builder.internNode(id, 0, "<none>", Role.outside));
+        auto dentry = builder.internNode(HierarchyId.type, 0, "dentry");
+        auto inode = builder.internNode(HierarchyId.type, 0, "inode_cache");
+        immutable long size = 10 * (lowered.length + more.length);
+        auto block = builder.addBlock("Slab", [size, size]);
+        auto places = builder.addFactor(block,
+            [DimensionId.location, DimensionId.unit, DimensionId.process, DimensionId.state]);
+        builder.addRow(block, places, [1, 0, 0, 0], [size, size]);
+        auto caches = builder.addFactor(block, [DimensionId.type, DimensionId.file], true);
+        foreach (type, rows; [dentry: lowered, inode: more])
+            foreach (path, bytes; rows)
+            {
+                uint node;
+                foreach (name; ["fs"] ~ path.split('/'))
+                    node = builder.internNode(HierarchyId.file, node, name);
+                builder.addRow(block, caches, [type, node], [10, 10], bytes);
+            }
+
+        auto view = Navigation(160, 40, builder.finish());
+        auto root = view.rows[view.state.selected].node;
+        view.splitBy(HierarchyId.file);
+        auto position = view.rows.countUntil!(row => row.name == changed && row.node.parent is root);
+        assert(position >= 0);
+        view.press(Navigate.first);
+        foreach (_; 0 .. position)
+            view.press(Navigate.down);
+        return view.panelText();
+    }
+}
+
+unittest // The panel has an entry for each File node, told apart by path where names are equal.
+{
+    auto text = loweredPanel(["left/src": 5, "right/src": 7, "docs": 3,
+        "a/<3 smaller files>": 2, "b/<3 smaller files>": 2,
+        // Of one size, and in another order by name than by path.
+        "p/z": 1, "y/b": 1], ["docs": 1]);
+    assert(text.canFind("taken off the largest entries: 7 B from right/src on fs " ~
+        "5 B from left/src on fs 4 B from docs on fs 2 B from a/<3 smaller files> on fs " ~
+        "2 B from b/<3 smaller files> on fs 1 B from z on fs 1 B from b on fs"), text);
+
+    // Two caches in one folder are one entry.
+    text = loweredPanel(["left/src": 3], ["left/src": 2]);
+    assert(text.canFind("that amount was taken off the largest entry, src on fs."), text);
+    text = loweredPanel(["left/src": 5, "right/src": 7]);
+    assert(text.canFind("taken off the largest entries: 7 B from right/src on fs " ~
+        "5 B from left/src on fs"), text);
 }

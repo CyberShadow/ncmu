@@ -13,7 +13,7 @@ struct LayoutContext
     int delegate(Node) split;
 
     long value(Node node) { return node.bytes[accounting]; }
-    const(long)[] comp(Node node) { return node.comp[accounting][]; }
+    const(long)[] comp(Node node) { return engine.composition(node, accounting)[]; }
     size_t siblingIndex(Node node) { return node.siblingIndex[accounting]; }
 
     Node[] children(Node node)
@@ -35,7 +35,8 @@ struct Expansion
     private struct Entry
     {
         bool open;
-        bool[string] shown;
+        size_t paged;
+        bool[string] extra;
     }
 
     private struct EntryKey
@@ -87,13 +88,11 @@ struct Expansion
 
     void showPrefix(Node node, size_t limit, LayoutContext context)
     {
-        import std.algorithm : min;
+        import std.algorithm : max;
 
         auto entry = &entries.require(EntryKey(node.key, context.split(node)), Entry.init);
         entry.open = true;
-        auto children = context.children(node);
-        foreach (child; children[0 .. min(limit, children.length)])
-            entry.shown[child.key] = true;
+        entry.paged = max(entry.paged, limit);
     }
 
     void reveal(Node root, Node child)
@@ -102,23 +101,26 @@ struct Expansion
         {
             auto entry = &entries.require(EntryKey(child.parent.key, child.step.hierarchy), Entry.init);
             entry.open = true;
-            entry.shown[child.key] = true;
+            entry.extra[child.key] = true;
         }
     }
 
     private static size_t[] shownIndexes(const ref Entry entry, Node parent,
         Node[] children, LayoutContext context)
     {
-        import std.algorithm : sort;
+        import std.algorithm : min, sort;
 
-        size_t[] shown;
-        foreach (key; entry.shown.byKey)
+        auto paged = min(entry.paged, children.length);
+        auto shown = new size_t[paged];
+        foreach (index, ref value; shown)
+            value = index;
+        foreach (key; entry.extra.byKey)
         {
             auto child = context.engine.resolve(key);
             if (child.key == key && child.parent is parent)
             {
                 auto index = context.siblingIndex(child);
-                if (index < children.length && children[index] is child)
+                if (index >= paged && index < children.length && children[index] is child)
                     shown ~= index;
             }
         }
@@ -138,9 +140,68 @@ struct Expansion
         return shown;
     }
 
+    /// Visit open entries on this page's current split paths.
+    package void eachOpenRow(Node root, LayoutContext context, scope void delegate(Node) visit)
+    {
+        foreach (key, ref entry; entries)
+        {
+            if (!entry.open)
+                continue;
+            auto node = context.engine.resolve(key.node);
+            if (context.split(node) != key.split)
+                continue;
+            auto ancestor = node;
+            while (ancestor !is root && context.split(ancestor.parent) == ancestor.step.hierarchy)
+                ancestor = ancestor.parent;
+            if (ancestor is root)
+                visit(node);
+        }
+    }
+
+    /// Retain the former page's surviving children without increasing its
+    /// prefix length. Resolve using each entry's split, including inactive splits.
+    void rebind(Engine previous, Engine next, Accounting accounting)
+    {
+        import std.algorithm : min;
+
+        LayoutContext oldContext = LayoutContext(previous, accounting);
+        foreach (key; entries.keys)
+        {
+            auto parent = next.resolve(key.node);
+            auto hierarchy = cast(HierarchyId) key.split;
+            if (parent.key != key.node)
+            {
+                entries.remove(key);
+                continue;
+            }
+
+            auto entry = &entries[key];
+            bool[string] surviving;
+            if (entry.open)
+            {
+                auto children = next.children(parent, hierarchy).order[accounting];
+                auto oldParent = previous.resolve(key.node);
+                auto oldChildren = previous.children(oldParent, hierarchy).order[accounting];
+                auto paged = min(entry.paged, children.length);
+                foreach (index; shownIndexes(*entry, oldParent, oldChildren, oldContext))
+                {
+                    auto oldKey = oldChildren[index].key;
+                    auto child = next.resolve(oldKey);
+                    if (child.key == oldKey && child.siblingIndex[accounting] >= paged)
+                        surviving[oldKey] = true;
+                }
+            }
+            else
+                foreach (oldKey; entry.extra.byKey)
+                    if (next.resolve(oldKey).key == oldKey)
+                        surviving[oldKey] = true;
+            entry.extra = surviving;
+        }
+    }
+
 }
 
-// Reserved identity suffix, using the same separator and escape conventions as the loader.
+// Reserved suffix outside the row-key segment alphabet.
 enum moreSuffix = "\x1f\x1d+more";
 
 struct Row
@@ -493,8 +554,13 @@ Expansion autoExpand(Node root, uint height, int nameColumnWidth,
             auto entry = &builder.result.entries.require(Expansion.EntryKey(node.key, context.split(node)),
                 Expansion.Entry.init);
             entry.open = true;
+            import std.algorithm : sort;
+            parent.shown.sort();
             foreach (index; parent.shown)
-                entry.shown[parent.children[index].key] = true;
+                if (index == entry.paged)
+                    ++entry.paged;
+                else
+                    entry.extra[parent.children[index].key] = true;
         }
     version (unittest)
         builder.result.rowsUsed = builder.rowsUsed + 1;
@@ -768,6 +834,35 @@ unittest // A pin outside the initial page reveals its ancestors without opening
     assert(automatic.rows == revealed.rows);
 }
 
+unittest // A wide branch builds full keys only for the rows that are opened.
+{
+    import std.array : replicate;
+    import std.conv : to;
+
+    auto wideName = "\xff%".replicate(30_000);
+    PathMass[] paths;
+    foreach (i; 0 .. 256)
+        paths ~= PathMass([wideName, "child-" ~ i.to!string], [1, 1]);
+    auto context = pathContext(paths);
+    auto root = context.engine.root();
+    auto branch = context.children(root)[0];
+    auto children = context.children(branch);
+    assert(children.length == 256 && !branch.hasCachedKey);
+    foreach (child; children)
+        assert(!child.hasCachedKey);
+
+    auto expansion = autoExpand(root, 12, 72, context);
+    auto layout = flatten(root, expansion, context);
+    size_t cached;
+    foreach (child; children)
+        cached += child.hasCachedKey;
+    assert(cached > 0 && cached <= layout.rows.length && cached < children.length);
+    assert(branch.hasCachedKey);
+    foreach (row; layout.rows)
+        if (row.node !is null)
+            assert(context.engine.resolve(row.key) is row.node);
+}
+
 unittest // Hidden composition comes from the children when the split changes attribution.
 {
     import std.file : readText;
@@ -792,7 +887,7 @@ unittest // Hidden composition comes from the children when the split changes at
     bool different;
     foreach (slot, bytes; more.comp)
     {
-        different |= root.comp[Accounting.fair][slot] != children[0].comp[Accounting.fair][slot] + hidden[slot];
+        different |= context.comp(root)[slot] != context.comp(children[0])[slot] + hidden[slot];
         assert(bytes >= 0);
     }
     assert(different, "The fixture must exercise a change in composition");
@@ -944,4 +1039,157 @@ unittest // Switching the active child list preserves its independent expansion.
     assert(flatten(root, expansion, context).rows[1].marker == Marker.collapsed);
     alternate = true;
     assert(flatten(root, expansion, context).rows[1].marker == Marker.collapsed);
+}
+
+unittest // Rebinding a page keeps survivors plus the original number of largest children.
+{
+    import std.algorithm : map;
+    import std.array : array;
+
+    auto before = pathContext([
+        PathMass(["branch", "a"], [90, 0]), PathMass(["branch", "b"], [80, 0]),
+        PathMass(["branch", "c"], [30, 0]), PathMass(["branch", "d"], [20, 0]),
+        PathMass(["branch", "e"], [10, 0]),
+    ]);
+    auto branch = before.children(before.engine.root())[0];
+    auto expansion = autoExpand(before.engine.root(), 2, 20, before);
+    expansion.showPrefix(branch, 2, before);
+
+    void checkPage(LayoutContext context, string[] names, long hiddenBytes)
+    {
+        auto layout = flatten(context.engine.root(), expansion, context);
+        assert(layout.rows[2 .. $].map!(row => row.name).array == names);
+        auto more = layout.rows[$ - 1];
+        assert(more.node is null && more.parent.name == "branch" && more.bytes == hiddenBytes);
+        checkTiling(context.engine.root(), layout);
+    }
+
+    checkPage(before, ["a", "b", "+3 more"], 60);
+    auto next = pathContext([
+        PathMass(["branch", "e"], [10, 0]), PathMass(["branch", "c"], [30, 0]),
+        PathMass(["branch", "new"], [100, 0]), PathMass(["branch", "b"], [80, 0]),
+        PathMass(["branch", "d"], [20, 0]), PathMass(["branch", "a"], [90, 0]),
+    ]);
+    expansion.rebind(before.engine, next.engine, Accounting.fair);
+    checkPage(next, ["new", "a", "b", "+3 more"], 60);
+
+    // Remove the retained extra b. A larger child now displaces a from the top two.
+    auto later = pathContext([
+        PathMass(["branch", "d"], [20, 0]), PathMass(["branch", "newer"], [110, 0]),
+        PathMass(["branch", "a"], [90, 0]), PathMass(["branch", "new"], [100, 0]),
+        PathMass(["branch", "c"], [30, 0]), PathMass(["branch", "e"], [10, 0]),
+    ]);
+    expansion.rebind(next.engine, later.engine, Accounting.fair);
+    checkPage(later, ["newer", "new", "a", "+3 more"], 60);
+
+    // b returns below the original page size and must remain hidden.
+    auto returned = pathContext([
+        PathMass(["branch", "e"], [10, 0]), PathMass(["branch", "b"], [95, 0]),
+        PathMass(["branch", "newer"], [110, 0]), PathMass(["branch", "new"], [100, 0]),
+        PathMass(["branch", "a"], [90, 0]), PathMass(["branch", "c"], [30, 0]),
+        PathMass(["branch", "d"], [20, 0]),
+    ]);
+    expansion.rebind(later.engine, returned.engine, Accounting.fair);
+    checkPage(returned, ["newer", "new", "a", "+4 more"], 155);
+}
+
+unittest // An open page survives a live directory temporarily losing all children.
+{
+    import std.algorithm : map;
+    import std.array : array;
+
+    auto before = pathContext([
+        PathMass(["dir", "a"], [40, 0]), PathMass(["dir", "b"], [30, 0]),
+        PathMass(["dir", "c"], [20, 0]), PathMass(["dir", "d"], [10, 0]),
+    ]);
+    auto root = before.engine.root();
+    auto dir = before.children(root)[0];
+    auto expansion = autoExpand(root, 2, 20, before);
+    expansion.showPrefix(dir, 2, before);
+    assert(flatten(root, expansion, before).rows[2 .. $].map!(row => row.name).array ==
+        ["a", "b", "+2 more"]);
+
+    auto empty = pathContext([PathMass(["dir"], [100, 0])]);
+    expansion.rebind(before.engine, empty.engine, Accounting.fair);
+    root = empty.engine.root();
+    auto layout = flatten(root, expansion, empty);
+    assert(layout.rows.length == 2 && layout.rows[1].key == dir.key);
+    assert(layout.rows[1].marker == Marker.leaf && layout.rows[1].bytes == 100);
+    checkTiling(root, layout);
+
+    auto returned = pathContext([
+        PathMass(["dir", "a"], [10, 0]), PathMass(["dir", "b"], [20, 0]),
+        PathMass(["dir", "c"], [30, 0]), PathMass(["dir", "d"], [40, 0]),
+    ]);
+    expansion.rebind(empty.engine, returned.engine, Accounting.fair);
+    root = returned.engine.root();
+    layout = flatten(root, expansion, returned);
+    assert(layout.rows[1].marker == Marker.expanded);
+    assert(layout.rows[2 .. $].map!(row => row.name).array == ["d", "c", "+2 more"]);
+    checkTiling(root, layout);
+}
+
+unittest // A folded page keeps live extras but does not retain its former prefix as extras.
+{
+    import std.algorithm : map;
+    import std.array : array;
+
+    auto before = pathContext([
+        PathMass(["dir", "a"], [50, 0]), PathMass(["dir", "b"], [40, 0]),
+        PathMass(["dir", "c"], [30, 0]), PathMass(["dir", "d"], [20, 0]),
+        PathMass(["dir", "extra"], [10, 0]),
+    ]);
+    auto root = before.engine.root();
+    auto dir = before.children(root)[0];
+    auto expansion = autoExpand(root, 2, 20, before);
+    expansion.showPrefix(dir, 2, before);
+    expansion.reveal(root, before.children(dir)[$ - 1]);
+    expansion.fold(dir, before.split(dir));
+
+    auto next = pathContext([
+        PathMass(["dir", "new"], [60, 0]), PathMass(["dir", "a"], [50, 0]),
+        PathMass(["dir", "b"], [40, 0]), PathMass(["dir", "c"], [30, 0]),
+        PathMass(["dir", "d"], [20, 0]), PathMass(["dir", "extra"], [10, 0]),
+    ]);
+    expansion.rebind(before.engine, next.engine, Accounting.fair);
+    root = next.engine.root();
+    dir = next.children(root)[0];
+    auto folded = flatten(root, expansion, next);
+    assert(folded.rows.length == 2 && folded.rows[1].marker == Marker.collapsed);
+
+    assert(expansion.reopen(dir, next.split(dir)));
+    auto opened = flatten(root, expansion, next);
+    assert(opened.rows[2 .. $].map!(row => row.name).array ==
+        ["new", "a", "extra", "+3 more"]);
+    checkTiling(root, opened);
+
+    expansion.fold(dir, next.split(dir));
+    assert(flatten(root, expansion, next).rows == folded.rows);
+    assert(expansion.reopen(dir, next.split(dir)));
+    assert(flatten(root, expansion, next).rows == opened.rows);
+}
+
+unittest // Rebinding an open page still promotes a single remaining child.
+{
+    import std.algorithm : map;
+    import std.array : array;
+
+    auto before = pathContext([
+        PathMass(["dir", "a"], [40, 0]), PathMass(["dir", "b"], [30, 0]),
+        PathMass(["dir", "c"], [20, 0]), PathMass(["dir", "gone"], [10, 0]),
+    ]);
+    auto root = before.engine.root();
+    auto dir = before.children(root)[0];
+    auto expansion = autoExpand(root, 2, 20, before);
+    expansion.showPrefix(dir, 2, before);
+
+    auto next = pathContext([
+        PathMass(["dir", "new"], [50, 0]), PathMass(["dir", "a"], [40, 0]),
+        PathMass(["dir", "b"], [30, 0]), PathMass(["dir", "c"], [20, 0]),
+    ]);
+    expansion.rebind(before.engine, next.engine, Accounting.fair);
+    root = next.engine.root();
+    auto layout = flatten(root, expansion, next);
+    assert(layout.rows[2 .. $].map!(row => row.name).array == ["new", "a", "b", "c"]);
+    checkTiling(root, layout);
 }

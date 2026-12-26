@@ -58,12 +58,11 @@ the source measured the requested dimension separately from an earlier
 split and cannot assign the bytes to a single group. The row preserves those
 bytes in the total.
 
-The list of cached files is read a little after the page totals, and memory
-keeps changing in between. Where the files listed add up to more than the
-total, the excess is taken off the largest entry. A `<changed while
-measuring>` row then appears in splits by File and by kind of cached memory.
-Its size is zero: the details panel says how much was taken off and from
-which entries, and each of those entries shows its measured size.
+A snapshot can record reductions when a source measures more than fits
+its accounting total. The zero-size `<changed while measuring>` row shows
+these adjustments. Its details panel lists the affected entries and how much
+was subtracted from each. A reduction on a type and file factor changes
+sizes by File only.
 
 Each view starts with an automatic expansion that fits the window.
 Splitting a row or opening it for the first time expands its subtree the

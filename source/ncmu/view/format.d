@@ -6,6 +6,11 @@ import std.math : round;
 string humanSize(long bytes)
 {
     assert(bytes >= 0);
+    return humanSizeUnsigned(cast(ulong) bytes);
+}
+
+string humanSizeUnsigned(ulong bytes)
+{
     static immutable units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
     if (bytes < 1000)
         return format("%s B", bytes);
@@ -60,4 +65,13 @@ unittest
     assert(percent(0, 0) == "0.0%");
     assert(percent(1, 3) == "33.3%");
     assert(percent(1, 1) == "100.0%");
+}
+
+unittest
+{
+    import core.exception : AssertError;
+    import std.exception : assertThrown;
+
+    assert(humanSizeUnsigned(ulong.max - 1) == "16.0 EiB");
+    assertThrown!AssertError(humanSize(-1));
 }

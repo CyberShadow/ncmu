@@ -31,9 +31,26 @@
     checks.${system} = {
       unittests = pkgs.buildDubPackage (build // {
         pname = "ncmu-unittests";
+        nativeBuildInputs = [ pkgs.python3 ];
         buildPhase = ''
           runHook preBuild
           dub test --skip-registry=all
+          ldc2 -i -Isource -I"$DUB_HOME/packages/ae/${(builtins.fromJSON (builtins.readFile ./dub-lock.json)).dependencies.ae.version}" -L-lz \
+            ${./tests/write-model.d} -of=write-model
+          ./write-model tests/fixtures/model.json written-model.json.gz
+          cp ${./tools/memory-model/model_schema.py} model_schema.py
+          python3 - <<'PY'
+          import gzip
+          from model_schema import check_model, load_model
+
+          def check_written():
+              with gzip.open("written-model.json.gz", "rt", encoding="utf-8") as stream:
+                  model = load_model(stream)
+              check_model(model)
+              assert "diagnostics" not in model
+
+          check_written()
+          PY
           runHook postBuild
         '';
         installPhase = ''
