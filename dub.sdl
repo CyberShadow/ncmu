@@ -28,3 +28,20 @@ configuration "replay" {
     sourceFiles "tests/replay.d" "tests/sidecar.d"
     excludedSourceFiles "source/ncmu/main.d"
 }
+// Times a large synthetic machine through the join, the naming of cached files
+// and assembly.
+configuration "namebench" {
+    targetName "ncmu-namebench"
+    mainSourceFile "tests/namebench.d"
+    sourceFiles "tests/namebench.d" "tests/machine.d"
+    excludedSourceFiles "source/ncmu/main.d"
+}
+// Two scans in a row of a synthetic machine as large as a 256 GiB workstation,
+// with what each phase holds.
+configuration "hostbench" {
+    targetName "ncmu-hostbench"
+    mainSourceFile "tests/hostbench.d"
+    sourceFiles "tests/hostbench.d" "tests/latency.d" "tests/machine.d"
+    lflags "--wrap=thread_suspendAll" "--wrap=thread_resumeAll"
+    excludedSourceFiles "source/ncmu/main.d"
+}

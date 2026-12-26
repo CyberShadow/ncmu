@@ -16,6 +16,8 @@
           ./tests/checks.d
           ./tests/replay.d
           ./tests/sidecar.d
+          ./tests/namebench.d
+          ./tests/hostbench.d ./tests/latency.d ./tests/machine.d
         ];
       };
       dubLock = ./dub-lock.json;
@@ -61,6 +63,15 @@
         runHook postInstall
       '';
     });
+    hostBench = pkgs.buildDubPackage (build // {
+      pname = "ncmu-hostbench";
+      dubFlags = [ "--config=hostbench" ];
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 ncmu-hostbench "$out/bin/ncmu-hostbench"
+        runHook postInstall
+      '';
+    });
     # Runs the full scan's reduction on a recorded snapshot; no package
     # installs it.
     replay = pkgs.buildDubPackage (build // {
@@ -72,9 +83,21 @@
         runHook postInstall
       '';
     });
+    # Time and memory of naming the files of a large synthetic machine; no
+    # package installs it.
+    nameBench = pkgs.buildDubPackage (build // {
+      pname = "ncmu-namebench";
+      dubFlags = [ "--config=namebench" ];
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 ncmu-namebench "$out/bin/ncmu-namebench"
+        runHook postInstall
+      '';
+    });
     python = pkgs.python3.withPackages (ps: [ ps.pyte ps.numpy ]);
   in {
     packages.${system}.default = ncmu;
+    legacyPackages.${system} = { inherit nameBench ncmu; };
     checks.${system} = {
       unittests = pkgs.buildDubPackage (build // {
         pname = "ncmu-unittests";
@@ -132,6 +155,8 @@
         python ${./tests/pty_smoke.py} ${ncmu}/bin/ncmu model.json.gz
         python ${./tests}/pty_scan.py ${scripted}/bin/scripted-collector \
           ${./tests/fixtures/model.json} ${./source}
+        NCMU_TEST_SOURCE=${./source} NCMU_TEST_HOSTBENCH=${hostBench}/bin/ncmu-hostbench \
+          python ${./tests}/test_pty_latency.py -v
         touch "$out"
       '';
       # A synthetic snapshot through the full scan's reduction and through
