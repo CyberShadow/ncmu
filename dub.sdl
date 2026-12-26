@@ -4,3 +4,19 @@ targetType "executable"
 dependency "ncurses" version="==1.0.0"
 dependency "ae" version="==0.0.3928"
 libs "z"
+// Optimised like dub's release type, but without releaseMode: asserts,
+// contracts, invariants and bounds checks in @system code stay, so that the
+// installed program does not go on past a failed one. flake.nix selects it.
+buildType "checked" {
+    buildOptions "optimize" "inline"
+}
+configuration "application" {
+    mainSourceFile "source/ncmu/main.d"
+}
+// Built the same way, to test that the checks fire.
+configuration "checks" {
+    targetName "ncmu-checks"
+    mainSourceFile "tests/checks.d"
+    sourceFiles "tests/checks.d"
+    excludedSourceFiles "source/*"
+}

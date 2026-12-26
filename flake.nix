@@ -13,9 +13,12 @@
         fileset = pkgs.lib.fileset.unions [
           ./source ./dub.sdl ./dub-lock.json ./dub.selections.json
           ./tests/fixtures/model.json
+          ./tests/checks.d
         ];
       };
       dubLock = ./dub-lock.json;
+      # From dub.sdl. nixpkgs' default, release, drops asserts and bounds checks.
+      dubBuildType = "checked";
       buildInputs = [ pkgs.ncurses pkgs.zlib ];
       installPhase = ''
         runHook preInstall
@@ -25,6 +28,16 @@
       meta.license = pkgs.lib.licenses.gpl2Only;
     };
     ncmu = pkgs.buildDubPackage build;
+    # Fails to report its failed checks if the build drops them.
+    checkProbe = pkgs.buildDubPackage (build // {
+      pname = "ncmu-checks";
+      dubFlags = [ "--config=checks" ];
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 ncmu-checks "$out/bin/ncmu-checks"
+        runHook postInstall
+      '';
+    });
     python = pkgs.python3.withPackages (ps: [ ps.pyte ps.numpy ]);
   in {
     packages.${system}.default = ncmu;
@@ -34,6 +47,7 @@
         nativeBuildInputs = [ pkgs.python3 ];
         buildPhase = ''
           runHook preBuild
+          ${checkProbe}/bin/ncmu-checks
           dub test --skip-registry=all
           ldc2 -i -Isource -I"$DUB_HOME/packages/ae/${(builtins.fromJSON (builtins.readFile ./dub-lock.json)).dependencies.ae.version}" -L-lz \
             ${./tests/write-model.d} -of=write-model

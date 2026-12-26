@@ -76,7 +76,7 @@ ncursesw and zlib development libraries (for example, `libncurses-dev`
 and `zlib1g-dev` on Debian).
 
 ```sh
-dub build -b release
+dub build -b checked
 ./ncmu /path/to/model.json.gz
 dub test
 ```
