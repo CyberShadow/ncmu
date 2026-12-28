@@ -1,5 +1,9 @@
 # ncmu
 
+<p align="center">
+  <img src="https://files.thecybershadow.net/ncmu/docs/screenshots/1798361579.832544795.png">
+</p>
+
 ncmu is a terminal browser for Linux memory usage, in the manner of ncdu. It
 shows where all of RAM and used swap went, by type, service, process and file.
 
